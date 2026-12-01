@@ -55,7 +55,7 @@ use ragu_circuits::{
     Blind, CircuitExt, MaskObject,
     paging::{
         Carry, Checked, Pageable, Pages, Planned,
-        composition::{Compiled, Interval, Source},
+        composition::{Compiled, Deferred, Interval, Source},
         regular::{Declaration, StageId},
     },
     polynomials::{Rank, sparse},
@@ -742,10 +742,41 @@ impl<F: Field> Plans<F> {
         circuit: MultiStage<F, R, S>,
         witness: S::Witness<'source>,
     ) -> Result<ragu_circuits::WithAux<ragu_circuits::Trace<F>, S::Aux<'source>>> {
+        let mut deferred = Deferred::default();
+        let trace = self.trace_sequential(circuit, witness, &mut deferred)?;
+        if !deferred.is_empty() {
+            return Err(Error::Initialization(
+                "independent walk left unconsumed gate assignments".into(),
+            ));
+        }
+        Ok(trace)
+    }
+
+    pub(crate) fn sequential_walk(&self) -> bool {
+        self.compiled.iter().any(|(which, plan)| {
+            matches!(
+                which,
+                Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
+            ) && plan.shares_assignments()
+        })
+    }
+
+    fn trace_sequential<'source, R: Rank, S: Pageable<F, R> + Pinned>(
+        &self,
+        circuit: MultiStage<F, R, S>,
+        witness: S::Witness<'source>,
+        deferred: &mut Deferred<F>,
+    ) -> Result<ragu_circuits::WithAux<ragu_circuits::Trace<F>, S::Aux<'source>>> {
         let which = circuit.inner().which();
-        match self.compiled.iter().find(|(id, _)| *id == which) {
-            Some((_, compiled)) => compiled.page(alloc::sync::Arc::new(circuit)).trace(witness),
-            None => circuit.trace(witness),
+        if let Some((_, compiled)) = self.compiled.iter().find(|(id, _)| *id == which) {
+            let (trace, (aux, next)) = compiled
+                .page(alloc::sync::Arc::new(circuit))
+                .trace((witness, core::mem::take(deferred)))?
+                .into_parts();
+            *deferred = next;
+            Ok(ragu_circuits::WithAux::new(trace, aux))
+        } else {
+            circuit.trace(witness)
         }
     }
 
@@ -1070,6 +1101,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         S::Last: 'static,
     {
         let which = circuit.inner().which();
+        let circuit = alloc::sync::Arc::new(circuit);
         let compiled = if let Some(source) = &mut self.source {
             let pin = self
                 .recipe
@@ -1091,7 +1123,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             &self.schema
         };
         for field in ragu_circuits::paging::check_public_transcript(
-            &circuit,
+            &*circuit,
             schema,
             (self.extra)(target, self.header_size),
             !self.nested,
@@ -1102,10 +1134,20 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             }
         }
         if let Some(compiled) = compiled {
-            let page = compiled.checked(alloc::sync::Arc::new(circuit))?;
+            // Native point walks are traced in the P round, before the scalar
+            // providers that precede them in registry order.
+            if which == Circuit::EndoscalingStep(0) && compiled.needs_assignments() {
+                return refuse(
+                    which,
+                    "the native scalar witness is unavailable in the P round".into(),
+                );
+            }
+            let page = compiled.page(circuit);
             self.plans.compiled.push((which, compiled));
             return registry.register_internal_circuit(page);
         }
+        let circuit = alloc::sync::Arc::try_unwrap(circuit)
+            .unwrap_or_else(|_| unreachable!("uncompiled source is uniquely held"));
         if const { S::PAGED } {
             self.paged(registry, circuit)
         } else {
@@ -1275,6 +1317,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
 /// Traces one side's internal circuits, whole or in pages, and keeps the
 /// polynomials the pages add to the extension.
 pub struct Prover<F: Field, R: Rank> {
+    deferred: Deferred<F>,
     placements: Vec<Placement>,
     /// The pages the circuits were cut into where they were registered.
     plans: Plans<F>,
@@ -1294,6 +1337,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
     pub(crate) fn new<P: Profile>(nested: bool, plans: &Plans<F>) -> Self {
         let placements = placements::<P>(nested);
         Prover {
+            deferred: Deferred::default(),
             pages: placements.iter().map(|_| None).collect(),
             carries: placements.iter().map(|_| None).collect(),
             plans: plans.clone(),
@@ -1335,7 +1379,10 @@ impl<F: Field, R: Rank> Prover<F, R> {
             self.paged(circuit, registry, witness, rng)
         } else {
             let own = (self.own)(circuit.inner().which());
-            let (trace, aux) = self.plans.trace(circuit, witness())?.into_parts();
+            let (trace, aux) = self
+                .plans
+                .trace_sequential(circuit, witness(), &mut self.deferred)?
+                .into_parts();
             Ok((registry.assemble(&trace, own, rng)?, aux))
         }
     }
@@ -1386,6 +1433,11 @@ impl<F: Field, R: Rank> Prover<F, R> {
     ///
     /// Fails if a paged circuit was not proven.
     pub(crate) fn finish(self, rxs: &mut ExtensionRxs<F, R>) -> Result<()> {
+        if !self.deferred.is_empty() {
+            return Err(Error::Initialization(
+                "fold ended before deferred gates reached their page".into(),
+            ));
+        }
         for ((placement, pages), carry) in self.placements.iter().zip(self.pages).zip(self.carries)
         {
             let (Some(pages), Some(carry)) = (pages, carry) else {

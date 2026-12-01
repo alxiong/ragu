@@ -643,47 +643,10 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
     physical_first: usize,
     origins: &BTreeMap<u32, u32>,
 ) -> Result<()> {
-    interval::<F, R, _, _>(
-        logical,
-        physical,
-        logical_first,
-        physical_first,
-        origins,
-        &[],
-        0..0,
-    )
-}
-
-/// The independent reference row sequence for a cut through a section. Only
-/// root rows can move. Calls retain their full bodies and interfaces.
-pub(super) fn interval<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
-    logical: &A,
-    physical: &B,
-    logical_first: usize,
-    physical_first: usize,
-    origins: &BTreeMap<u32, u32>,
-    prefix: &[Vec<(u32, F)>],
-    deferred: Range<usize>,
-) -> Result<()> {
     let source = Recording::whole_of(logical)?;
     let emitted = Recording::whole_of(physical)?;
-    if deferred.end > source.constraints.len() {
-        return refuse("cut beyond source rows".into());
-    }
-    let expected = prefix
-        .iter()
-        .chain(
-            source.constraints[..deferred.start]
-                .iter()
-                .map(|(_, row)| row),
-        )
-        .chain(
-            source.constraints[deferred.end..]
-                .iter()
-                .map(|(_, row)| row),
-        );
     if source.num_gates.checked_sub(logical_first) != emitted.num_gates.checked_sub(physical_first)
-        || expected.clone().count() != emitted.constraints.len()
+        || source.constraints.len() != emitted.constraints.len()
         || emitted.num_gates > R::blind_gate()
         || emitted.constraints.len() >= R::num_coeffs()
     {
@@ -703,7 +666,7 @@ pub(super) fn interval<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
             .map(Symbol::original)
             .ok_or_else(|| Error::Initialization("page uses an unbound stage slot".into()))
     };
-    for (a, (_, b)) in expected.zip(&emitted.constraints) {
+    for ((_, a), (_, b)) in source.constraints.iter().zip(&emitted.constraints) {
         if Form::from_original(a).key() != Form::from_page(b, symbol)?.key() {
             return refuse("relocation changes an emitted row or public field".into());
         }
@@ -713,6 +676,76 @@ pub(super) fn interval<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
     }
     for (a, b) in source.invocations.iter().zip(&emitted.invocations) {
         compare_call(&source, a, &emitted, b, &BTreeMap::new(), &symbol)?;
+    }
+    Ok(())
+}
+
+/// Compare against the independently indexed interval of root occurrences,
+/// including the calls' private gates and the actual encoded public rows.
+pub(super) fn composed<F: Field, R: Rank, C: Circuit<F>>(
+    source: &Recording<F>,
+    atoms: &[super::record::Atom],
+    fields: &[u32],
+    page: &C,
+    first: usize,
+    inputs: &BTreeMap<u32, u32>,
+) -> Result<()> {
+    use super::record::Atom;
+    let emitted = Recording::whole_of(page)?;
+    let mut gates = Vec::new();
+    let mut rows = Vec::new();
+    let mut calls = Vec::new();
+    for atom in atoms {
+        match *atom {
+            Atom::Gate(g) => gates.push(g),
+            Atom::Row(row) => rows.push(row),
+            Atom::Call(i) => {
+                let call = &source.invocations[i];
+                gates.extend(call.gates.clone());
+                rows.extend(call.constraints.clone());
+                calls.push(call);
+            }
+        }
+    }
+    if emitted.num_gates != first + gates.len()
+        || emitted.constraints.len() != rows.len() + fields.len() + 1
+        || emitted.invocations.len() != calls.len()
+        || emitted.num_gates > R::blind_gate()
+        || emitted.constraints.len() >= R::num_coeffs()
+    {
+        return refuse("fold interval changes its gates, rows, calls or budget".into());
+    }
+    let symbol = |w: u32| {
+        if w / 4 == 0 {
+            return Ok(Symbol::original(w));
+        }
+        if let Some(i) = (w as usize / 4).checked_sub(first) {
+            return Symbol::wire(gates[i], w % 4);
+        }
+        inputs
+            .get(&w)
+            .copied()
+            .map(Symbol::original)
+            .ok_or_else(|| {
+                Error::Initialization("fold interval reads an unrelated stage slot".into())
+            })
+    };
+    let expected = rows
+        .into_iter()
+        .map(|r| source.expand(source.raw[r].1.clone()))
+        .chain(
+            fields
+                .iter()
+                .chain([&super::ONE])
+                .map(|&wire| source.expand(vec![(wire, F::ONE)])),
+        );
+    for (a, (_, b)) in expected.zip(&emitted.constraints) {
+        if Form::from_original(&a).key() != Form::from_page(b, symbol)?.key() {
+            return refuse("fold interval changes a source occurrence or public field".into());
+        }
+    }
+    for (a, b) in calls.into_iter().zip(&emitted.invocations) {
+        compare_call(source, a, &emitted, b, &BTreeMap::new(), &symbol)?;
     }
     Ok(())
 }

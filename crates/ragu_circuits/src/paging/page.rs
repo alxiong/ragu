@@ -557,3 +557,86 @@ impl<F: Field, R: Rank, S: Pageable<F, R>, L: super::Stage<F, R>> MultiStageCirc
         Ok(WithAux::new(output, aux))
     }
 }
+
+/// A staged fold interval with the public port of its witness provider. Gate
+/// assignments can pass through the provider boundary to their unique owner.
+pub struct SectionPage<F: Field, R: Rank, S: Pageable<F, R>> {
+    pub(super) source: Arc<MultiStage<F, R, S>>,
+    pub(super) compiled: super::composition::Compiled<F>,
+}
+
+impl<F: Field, R: Rank, S: Pageable<F, R>> MultiStageCircuit<F, R> for SectionPage<F, R, S> {
+    type Last = S::Last;
+    type Instance<'s> = S::Instance<'s>;
+    type Witness<'s> = (S::Witness<'s>, super::composition::Deferred<F>);
+    type Output = S::Output;
+    type Aux<'s> = (S::Aux<'s>, super::composition::Deferred<F>);
+
+    fn instance<'dr, 's: 'dr, D: Driver<'dr, F = F>>(
+        &self,
+        dr: &mut D,
+        instance: DriverValue<D, Self::Instance<'s>>,
+    ) -> Result<Bound<'dr, D, Self::Output>>
+    where
+        Self: 'dr,
+    {
+        self.source.instance(dr, instance)
+    }
+
+    fn witness<'a, 'dr, 's: 'dr, D: Driver<'dr, F = F>>(
+        &self,
+        builder: StageBuilder<'a, 'dr, D, R, (), S::Last>,
+        witness: DriverValue<D, Self::Witness<'s>>,
+    ) -> Result<WithAux<Bound<'dr, D, S::Output>, DriverValue<D, Self::Aux<'s>>>>
+    where
+        Self: 'dr,
+    {
+        use super::composition::Deferred;
+        let (source, incoming) = witness.cast();
+        let mut shadow = Shadow::<F, D::MaybeKind>::new();
+        let (output, aux) = self.source.witness(&mut shadow, source)?.into_parts();
+        let plan = &self.compiled;
+        let first = Stages::of::<F, R, S>().own_start();
+        if shadow.gates != first + plan.source_gates
+            || shadow.constraints != plan.source_rows
+            || shadow.adds != plan.source_adds
+        {
+            return Err(diverged(
+                "witness provider differs from the recorded fold source",
+            ));
+        }
+        let (reserved, builder) = builder.reserve_chain()?;
+        let dr = builder.finish();
+        let outgoing = D::just(|| {
+            let kept = shadow.values.len() - plan.outgoing.len();
+            Deferred {
+                gates: plan.outgoing.clone(),
+                values: shadow.values.split_off(kept),
+            }
+        });
+        let values = D::try_just(|| {
+            let received: Deferred<F> = incoming.take();
+            if received.values.len() != plan.incoming.len()
+                || (!plan.incoming.is_empty() && received.gates != plan.incoming)
+            {
+                return Err(diverged(
+                    "missing or mismatched assignments from the previous source provider",
+                ));
+            }
+            let mut values = received.values;
+            values.extend_from_slice(&shadow.values[first..]);
+            Ok(values)
+        })?;
+        let wires = plan
+            .program
+            .replay(dr, &reserved, &values.as_ref().map(Vec::as_slice))?;
+        let output = output.map(&mut Resolver::<F, D::MaybeKind, D> {
+            wires: wires.into_iter(),
+            _marker: PhantomData,
+        })?;
+        Ok(WithAux::new(
+            output,
+            D::just(|| (aux.take(), outgoing.take())),
+        ))
+    }
+}

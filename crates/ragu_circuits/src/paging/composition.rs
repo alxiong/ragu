@@ -8,14 +8,15 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use core::{any::TypeId, marker::PhantomData};
+use core::{any::TypeId, marker::PhantomData, ops::Range};
 
 use ragu_core::{Coeff, Error, Result, drivers::DriverTypes, gadgets::Gadget, maybe::Empty};
 use ragu_primitives::GadgetExt;
 use udon::field::Field;
 
 use super::{
-    LastPagedCircuit, ONE, Pageable, Plan, VIRTUAL,
+    ONE, Pageable, VIRTUAL,
+    page::SectionPage,
     record::{Operation, Prober, Recorder, Recording},
     refuse,
     regular::{Declaration, StageId},
@@ -41,9 +42,10 @@ pub struct Source<F: Field, R: Rank> {
     first: usize,
     previous_end: u32,
     valid: bool,
-    // Source row occurrences after the preceding cut. Terms use global
-    // committed input identities, including their coefficients.
-    pending: Vec<Vec<(u32, F)>>,
+    // Whole root operations left for the next interval. Their gates have
+    // witness assignments from the provider that executed this section.
+    pending: Range<usize>,
+    pending_gates: Range<usize>,
     marker: PhantomData<R>,
 }
 
@@ -107,7 +109,8 @@ impl<F: Field, R: Rank> Source<F, R> {
             inputs,
             previous_end: 0,
             valid: true,
-            pending: Vec::new(),
+            pending: 0..0,
+            pending_gates: 0..0,
             marker: PhantomData,
         })
     }
@@ -136,7 +139,7 @@ impl<F: Field, R: Rank> Source<F, R> {
     /// inputs used outside their declared capacity.
     pub fn section<S: Pageable<F, R>>(
         &mut self,
-        circuit: &MultiStage<F, R, S>,
+        circuit: &Arc<MultiStage<F, R, S>>,
         loaded: &[StageId],
         replay: bool,
         pin: Option<Interval>,
@@ -189,7 +192,7 @@ impl<F: Field, R: Rank> Source<F, R> {
         let mut fields = Vec::new();
         output.write(&mut self.dr, &mut fields)?;
         let source = &self.dr.recording;
-        let page = Recording::encoded(circuit)?;
+        let page = Recording::encoded(&**circuit)?;
         let first = S::Last::skip_gates() + S::Last::num_gates();
         let rename = |w: u32| -> Result<u32> {
             if w == ONE {
@@ -254,172 +257,182 @@ impl<F: Field, R: Rank> Source<F, R> {
             ));
         }
         let deferred = (interval.end - selected.end) as usize;
-        let mut skip = BTreeSet::new();
-        let mut next = Vec::new();
-        if deferred != 0 {
-            // Public Write can emit arithmetic. It follows the body and may
-            // not be split off from its port by an input-only boundary move.
+        let operations = &source.operations[op_start..op_end];
+        // A root call is one atom regardless of its body. Adds describe linear
+        // expressions and are reconstructed wherever an interval reads them.
+        let split = if deferred == 0 {
+            op_end
+        } else {
             if !replay
                 || source.raw.len() != row_start + body_rows
                 || source.num_gates != start + body_gates
             {
                 return refuse(
-                    "source cut crosses a public encoder or a custom paged block".into(),
+                    "cut crosses the source port encoder or a custom paged block".into(),
                 );
             }
-            for op in source.operations[op_start..op_end].iter().rev() {
-                match *op {
-                    Operation::Add(_) => continue,
-                    Operation::Row(row) => {
-                        let terms = source.expand(source.raw[row].1.clone());
-                        if terms
-                            .iter()
-                            .any(|&(w, _)| w != ONE && w as usize / 4 >= self.first)
-                        {
-                            return refuse(
-                                "boundary row needs a carry for a fresh source wire".into(),
-                            );
-                        }
-                        skip.insert(row);
-                        next.push(terms);
-                        if next.len() == deferred {
-                            break;
-                        }
-                    }
-                    _ => break,
-                }
-            }
-            if next.len() != deferred {
-                return refuse("cut crosses a gate or atomic invocation".into());
-            }
-            next.reverse();
-        }
-        let compiled = if replay {
-            let names: BTreeMap<_, _> = live
-                .into_iter()
-                .map(|(local, global)| (global, local))
-                .collect();
-            let prefix = self
-                .pending
+            operations
                 .iter()
-                .map(|row| {
-                    row.iter()
-                        .map(|&(global, c)| {
-                            if global == ONE {
-                                Ok((ONE, c))
-                            } else {
-                                names.get(&global).map(|&w| (w, c)).ok_or_else(|| {
-                                    Error::Initialization(
-                            "next page cannot load the committed input of a boundary row".into())
-                                })
-                            }
-                        })
-                        .collect::<Result<Vec<_>>>()
-                })
-                .collect::<Result<Vec<_>>>()?;
+                .enumerate()
+                .rev()
+                .filter(|(_, op)| !matches!(op, Operation::Add(_)))
+                .nth(deferred - 1)
+                .map(|(offset, _)| op_start + offset)
+                .ok_or_else(|| {
+                    Error::Initialization("cut ends before this witness provider".into())
+                })?
+        };
+        let assigned_gates = source.operations[op_start..split]
+            .iter()
+            .map(|op| match op {
+                Operation::Gate(_) => 1,
+                Operation::Call(i) => source.invocations[*i].gates.len(),
+                _ => 0,
+            })
+            .sum::<usize>();
+        let outgoing = start + assigned_gates..start + body_gates;
+        let compiled = if replay {
+            let names = live
+                .iter()
+                .map(|(&local, &global)| (global, local))
+                .collect();
             let program = compile(
                 source,
-                &source.operations[op_start..op_end],
+                source.operations[self.pending.clone()]
+                    .iter()
+                    .chain(&source.operations[op_start..split]),
                 names,
                 first,
                 &source.raw_outputs[output_start..],
-                &prefix,
-                &skip,
             )?;
-            Some(Compiled {
-                plan: Arc::new(Plan {
-                    limit: R::blind_gate(),
-                    held: vec![(first..first + body_gates).map(|n| n as u32).collect()],
-                    slots: vec![],
-                    programs: vec![program],
-                    adds: body_adds,
-                    constraints: body_rows,
-                }),
-                prefix,
-                deferred,
-            })
+            let compiled = Compiled {
+                program: Arc::new(program),
+                source_gates: body_gates,
+                source_adds: body_adds,
+                source_rows: body_rows,
+                incoming: self.pending_gates.clone(),
+                outgoing: outgoing.clone(),
+            };
+            let page = compiled.page(circuit.clone());
+            super::check::composed::<F, R, _>(
+                source,
+                &source.atoms
+                    [self.first + self.previous_end as usize..self.first + selected.end as usize],
+                &fields.iter().map(|f| *f.wire()).collect::<Vec<_>>(),
+                &page,
+                first,
+                &live,
+            )?;
+            Some(compiled)
         } else {
             if !self.pending.is_empty() {
-                return refuse("custom paged block cannot receive a boundary row".into());
+                return refuse("custom paged block cannot receive source atoms".into());
             }
             None
         };
-        self.pending = next;
+        self.pending = split..op_end;
+        self.pending_gates = outgoing;
         self.previous_end = selected.end;
         self.valid = true;
         Ok((selected, compiled))
     }
 }
 
-/// Executable interval over the source's committed inputs. A witness walk of
-/// the source supplies the gate assignments in occurrence order.
+/// Gate assignments awaiting the page that owns their source atoms. These
+/// values are private advice. The accepting relation replays each original gate.
+#[derive(Clone, Debug)]
+pub struct Deferred<F> {
+    pub(super) gates: Range<usize>,
+    pub(super) values: Vec<[F; 4]>,
+}
+
+impl<F> Default for Deferred<F> {
+    fn default() -> Self {
+        Self {
+            gates: 0..0,
+            values: Vec::new(),
+        }
+    }
+}
+
+impl<F> Deferred<F> {
+    /// Whether every assignment has reached its owning page.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+}
+
+/// An interval validated by re-recording its physical staged page.
 #[derive(Clone, Debug)]
 pub struct Compiled<F: Field> {
-    plan: Arc<Plan<F>>,
-    prefix: Vec<Vec<(u32, F)>>,
-    deferred: usize,
+    pub(super) program: Arc<Program<F>>,
+    pub(super) source_gates: usize,
+    pub(super) source_adds: usize,
+    pub(super) source_rows: usize,
+    pub(super) incoming: Range<usize>,
+    pub(super) outgoing: Range<usize>,
 }
 
 impl<F: Field> Compiled<F> {
-    /// The ordinary staged circuit for this interval.
+    /// Whether a previous provider must run before this page can be traced.
+    pub fn needs_assignments(&self) -> bool {
+        !self.incoming.is_empty()
+    }
+
+    /// Whether this page shares a witness provider's gate assignments with
+    /// its neighbor. Such pages have to trace in source order.
+    pub fn shares_assignments(&self) -> bool {
+        self.needs_assignments() || !self.outgoing.is_empty()
+    }
+
+    /// Construct the staged relation for the validated source.
     pub fn page<R: Rank, S: Pageable<F, R>>(
         &self,
         source: Arc<MultiStage<F, R, S>>,
-    ) -> MultiStage<F, R, LastPagedCircuit<F, R, S, S::Last>> {
-        MultiStage::new(LastPagedCircuit {
-            circuit: source,
-            plan: self.plan.clone(),
-            _last: PhantomData,
+    ) -> MultiStage<F, R, SectionPage<F, R, S>> {
+        MultiStage::new(SectionPage {
+            source,
+            compiled: self.clone(),
         })
-    }
-
-    /// Re-record the emitted circuit, including output scaffolding, and check
-    /// its gates, rows and invocation interfaces against the source interval.
-    ///
-    /// # Errors
-    /// Rejects a changed relation or a page over its gate or row budget.
-    pub fn checked<R: Rank, S: Pageable<F, R>>(
-        &self,
-        source: Arc<MultiStage<F, R, S>>,
-    ) -> Result<MultiStage<F, R, LastPagedCircuit<F, R, S, S::Last>>> {
-        let first = S::Last::skip_gates() + S::Last::num_gates();
-        let origins = (1..first)
-            .flat_map(|g| [4 * g, 4 * g + 3])
-            .map(|w| (w as u32, w as u32))
-            .collect();
-        let page = self.page(source.clone());
-        super::check::interval::<F, R, _, _>(
-            &*source,
-            &page,
-            first,
-            first,
-            &origins,
-            &self.prefix,
-            self.plan.constraints - self.deferred..self.plan.constraints,
-        )?;
-        Ok(page)
     }
 }
 
-fn compile<F: Field>(
+fn compile<'a, F: Field>(
     source: &Recording<F>,
-    operations: &[Operation],
+    operations: impl Iterator<Item = &'a Operation>,
     mut names: BTreeMap<u32, u32>,
     first: usize,
     outputs: &[u32],
-    prefix: &[Vec<(u32, F)>],
-    skip: &BTreeSet<usize>,
 ) -> Result<Program<F>> {
     names.insert(ONE, ONE);
     let mut program = Program::new(0);
-    for row in prefix {
-        program.enforce_zero(super::pager::coeffs(row.clone()));
-    }
     let mut own = first as u32;
-    let get = |names: &BTreeMap<u32, u32>, w: u32| {
-        names.get(&w).copied().ok_or_else(|| {
-            Error::Initialization("cut needs a wire outside its stage path or interval".into())
-        })
+    // At a boundary an expression may have been made in another interval.
+    // Rebuild it only from source wires available here. Fresh gates without
+    // a checked transport cannot be read just because their witness is known.
+    let get = |program: &mut Program<F>, names: &mut BTreeMap<u32, u32>, w: u32| -> Result<u32> {
+        if let Some(&local) = names.get(&w) {
+            return Ok(local);
+        }
+        let terms = source
+            .expand(vec![(w, F::ONE)])
+            .into_iter()
+            .map(|(wire, coeff)| {
+                names
+                    .get(&wire)
+                    .copied()
+                    .map(|local| (local, coeff))
+                    .ok_or_else(|| {
+                        Error::Initialization(
+                            "cut needs a committed copy of a source wire outside its interval"
+                                .into(),
+                        )
+                    })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let local = program.add(super::pager::coeffs(terms));
+        names.insert(w, local);
+        Ok(local)
     };
     for op in operations {
         match *op {
@@ -439,7 +452,7 @@ fn compile<F: Field>(
                 let inputs = invocation
                     .inputs
                     .clone()
-                    .map(|n| get(&names, source.virtuals[n][0].0))
+                    .map(|n| get(&mut program, &mut names, source.virtuals[n][0].0))
                     .collect::<Result<Vec<_>>>()?;
                 let start =
                     program.routine(Arc::new(super::pager::body(source, invocation)), inputs);
@@ -447,7 +460,6 @@ fn compile<F: Field>(
                     names.insert(VIRTUAL | name as u32, start + i as u32);
                 }
             }
-            Operation::Row(i) if skip.contains(&i) => {}
             Operation::Add(i) | Operation::Row(i) => {
                 let terms = if matches!(op, Operation::Add(_)) {
                     &source.virtuals[i]
@@ -457,7 +469,7 @@ fn compile<F: Field>(
                 let terms = super::pager::coeffs(
                     terms
                         .iter()
-                        .map(|&(w, c)| Ok((get(&names, w)?, c)))
+                        .map(|&(w, c)| Ok((get(&mut program, &mut names, w)?, c)))
                         .collect::<Result<_>>()?,
                 );
                 if matches!(op, Operation::Add(_)) {
@@ -470,7 +482,8 @@ fn compile<F: Field>(
         }
     }
     for &w in outputs {
-        program.outputs.push(vec![(get(&names, w)?, Coeff::One)]);
+        let local = get(&mut program, &mut names, w)?;
+        program.outputs.push(vec![(local, Coeff::One)]);
     }
     Ok(program)
 }

@@ -391,7 +391,9 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         let mut step_rxs = Vec::with_capacity(num_steps);
         let (registry, points) = (&self.nested_registry, &witness);
         // A paged step is traced once for each of its pages.
-        if C::Profile::PAGE_COUNTS.nested_endoscaling_step.num_pages() > 1 {
+        if C::Profile::PAGE_COUNTS.nested_endoscaling_step.num_pages() > 1
+            || self.nested_plans.sequential_walk()
+        {
             let mut pages = builder.take_nested_pages(&self.nested_plans);
             for step in 0..num_steps {
                 let (step_rx, _) = pages.prove(
