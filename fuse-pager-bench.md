@@ -86,3 +86,20 @@ Both profiles passed end-to-end at widths 4, 19 and 50. Against PR #1045 at widt
 | Native walk, largest / last | 3,689 / 3,252 | 3,950 / 3,076 |
 | Nested scalar pages, in order | 1,991 | 3,782 / 3,616 |
 | Nested walk, largest / last | 3,704 / 1,519 | 3,970 / 3,970 |
+
+### 5. Experiments aimed at beating #1045
+
+**Width-19 decompression census.** At `6678bade`, `Aggregator::<19>::decompression_census::<Pasta, AggregatorRank>(ragu_pcd::pasta::baked(), true)` found checked cuts of **60 native and 38 nested pages** at the current wallet shape and carry capacities. The registered pins are 68 and 43. The narrow profile in #1045 uses 57 and 36. Feeding 60/38 into the current recursive shape equations, keeping the stage counts, scalar pages and eight-scaling walk capacity fixed, predicts 35 native and 37 nested standalone walk pages. That gives **81 Fuse + 98 decompression = 179**, down from 196. These proposed narrow pins still need end-to-end verification. [Census](crates/ragu_pcd/src/decompress/aggregator.rs) · [#1045 narrow pins](https://github.com/tachyon-zcash/ragu/commit/bdc205952be4881b5f21a22356a62e4b0e02fbf4)
+
+**First Standard experiment.** Give the pager the packed endoscalar stage representation from #1045. Our 143 bits and 94 product wires reserve 119 gates. Encoding 47 compatible groups into four-wire gates and allocating the remaining 49 wires in pairs reserves 72. This saves 47 reserved gates with the same logical data. Applied to the measured nine-scaling pages (4,123 / 4,138 gates), the reservation change alone projects **4,076 / 4,091** against a limit of 4,095. The four-gate nested margin makes actual replay, row counts and verification the acceptance test. At nine per full page the current Standard scalar partition would still take 23 Fuse pages. [Current stage](crates/ragu_pcd/src/internal/shared/endoscalar.rs) · [#1045 packing implementation](https://github.com/tachyon-zcash/ragu/commit/2ad0df52d8b67ed627f8fa56c94d59673d319ecc)
+
+**Search beyond #1045.** Expose individual endoscalings and generator additions to the census. Track when a value becomes available and when it must be committed. This lets the accumulator become binding on time while a later scalar page enforces the final walk equations. Use the actual per-operation input reads to try moving runs of points or binder partials between legal stage hosts. Charge the reserved path, public encodings, copy equalities and every new child commitment. Re-solve both walks for each candidate. #1045 absorbed the native tail in the endoscalar binder and the Standard nested tail in collapse; those are useful reference cuts for the search. [Native tail](https://github.com/tachyon-zcash/ragu/commit/8ad6cc21) · [Nested tail](https://github.com/tachyon-zcash/ragu/commit/7d621e664d8f012a71f2bbe6256cda34)
+
+| Width-19 shape target | Native / nested scalar pages | Scalings per full walk page | Native / nested standalone walks | Fuse | Fuse + decompression |
+|---|---:|---:|---:|---:|---:|
+| Standard with packed digits alone | 6 / 1 | 9 | 7 / 9 | 23 | 23 |
+| Standard candidate beating 18 | 3 / 1 | 9 | 6 / 7 | **17** | **17** |
+| Aggregator with the 60/38 cut alone | 7 / 2 | 8 | 35 / 37 | 81 | 179 |
+| Aggregator candidate beating 76 and 169 | 6 / 2 | 9 | 30 / 32 | **70** | **168** |
+
+These are shape calculations. The 17-page Standard target puts three native and two nested endoscalings on scalar pages, with the original number of stage commitments. Its six current native scalar pages consume 12,668 gates; three pages have room for only 12,285 even before adding the tail. This experiment must eliminate repeated reservations or encoding work, or reduce arithmetic at the smaller shape. The 70-page Aggregator target assumes the 60/38 cut, one fewer native scalar page, and nine scalings on both fields without new stage commitments. The first gate census should establish how much of each walk page's reserved path it actually reads. A win requires smaller measured compressed proofs as well as fewer registered circuits.
