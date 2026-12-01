@@ -1120,7 +1120,44 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
             > as StageExt<C::CircuitField, R>>::final_mask(
             )?),
             BindEndoscalarCircuit => {
-                pages.circuit(registry, circuits::bind_endoscalar::Circuit::<C, R>::new())?
+                use crate::internal::{deadlines::stage, transcript};
+                let circuit = circuits::bind_endoscalar::Circuit::<C, R>::new();
+                ragu_circuits::paging::check_deadlines(
+                    &circuit,
+                    &[
+                        stage::<
+                            _,
+                            R,
+                            stages::points::BindingStage<C::NestedCurve, C::Profile>,
+                            transcript::W,
+                        >("native.points_binding")?,
+                        stage::<
+                            _,
+                            R,
+                            stages::points::PreambleStage<C::NestedCurve, C::Profile>,
+                            transcript::W,
+                        >("native.points_preamble")?,
+                        stage::<
+                            _,
+                            R,
+                            stages::points::RegistryWxStage<C::NestedCurve, C::Profile>,
+                            transcript::Y,
+                        >("native.points_registry_wx")?,
+                        stage::<
+                            _,
+                            R,
+                            stages::points::AbStage<C::NestedCurve, C::Profile>,
+                            transcript::X,
+                        >("native.points_ab")?,
+                        stage::<
+                            _,
+                            R,
+                            stages::points::FStage<C::NestedCurve, C::Profile>,
+                            transcript::U,
+                        >("native.points_f")?,
+                    ],
+                )?;
+                pages.circuit(registry, circuit)?
             }
             EndoscalingStep(step) => pages.circuit(
                 registry,
@@ -1139,15 +1176,62 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
                     params,
                 ),
             )?,
-            CollapseCircuit => pages.circuit(
-                registry,
-                circuits::collapse::Circuit::<C, R, HEADER_SIZE, RevdotParameters<C::Profile>>::new(
-                ),
-            )?,
-            ComputeVCircuit => pages.circuit(
-                registry,
-                circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new(),
-            )?,
+            CollapseCircuit => {
+                use crate::internal::{deadlines::stage, transcript};
+                let circuit = circuits::collapse::Circuit::<
+                    C,
+                    R,
+                    HEADER_SIZE,
+                    RevdotParameters<C::Profile>,
+                >::new();
+                ragu_circuits::paging::check_deadlines(
+                    &circuit,
+                    &[
+                        stage::<_, R, stages::preamble::Stage<C, R, HEADER_SIZE>, transcript::Y>(
+                            "native.preamble",
+                        )?,
+                        stage::<
+                            _,
+                            R,
+                            stages::inner_error::Stage<
+                                C,
+                                R,
+                                HEADER_SIZE,
+                                RevdotParameters<C::Profile>,
+                            >,
+                            transcript::Mu,
+                        >("native.inner_error")?,
+                        stage::<
+                            _,
+                            R,
+                            stages::outer_error::Stage<
+                                C,
+                                R,
+                                HEADER_SIZE,
+                                RevdotParameters<C::Profile>,
+                            >,
+                            transcript::MuPrime,
+                        >("native.outer_error")?,
+                    ],
+                )?;
+                pages.circuit(registry, circuit)?
+            }
+            ComputeVCircuit => {
+                use crate::internal::{deadlines::stage, transcript};
+                let circuit = circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new();
+                ragu_circuits::paging::check_deadlines(
+                    &circuit,
+                    &[
+                        stage::<_, R, stages::query::Stage<C, R, HEADER_SIZE>, transcript::Alpha>(
+                            "native.query",
+                        )?,
+                        stage::<_, R, stages::eval::Stage<C, R, HEADER_SIZE>, transcript::PreBeta>(
+                            "native.eval",
+                        )?,
+                    ],
+                )?;
+                pages.circuit(registry, circuit)?
+            }
             BindChallengesCircuit(k) => {
                 crate::with_binder!(k, C, R, HEADER_SIZE, params, |circuit| {
                     pages.circuit(registry, circuit)?

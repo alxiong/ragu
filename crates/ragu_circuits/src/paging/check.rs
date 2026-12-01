@@ -138,12 +138,14 @@ impl<F: Field> Form<F> {
     /// definition. Only the carry definitions are matched up to scale; the
     /// circuit's own constraints are compared with their exact coefficients.
     fn definition_key(&self) -> Key {
-        let scale = self
-            .0
-            .values()
-            .next()
-            .and_then(|coefficient| coefficient.invert())
-            .unwrap_or(F::ONE);
+        let coefficient = self.0.values().next().copied().unwrap_or(F::ONE);
+        let scale = if coefficient == F::ONE || coefficient == -F::ONE {
+            coefficient
+        } else {
+            coefficient
+                .invert()
+                .expect("a canonical form has no zero terms")
+        };
         self.key_with(scale)
     }
 
@@ -674,6 +676,58 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
     }
     for (a, b) in source.invocations.iter().zip(&emitted.invocations) {
         compare_call(&source, a, &emitted, b, &BTreeMap::new(), &symbol)?;
+    }
+    Ok(())
+}
+
+/// An obligation on the complete traversal of a source gadget. Slots are
+/// reservation indices obtained independently from the typed stage layout.
+pub struct Deadline {
+    /// Source declaration.
+    pub name: &'static str,
+    /// Required squeeze, in transcript order.
+    pub round: usize,
+    /// Ordered stage slots of every component.
+    pub slots: Vec<usize>,
+}
+
+/// Check each annotation at its source use against the committed stage
+/// wires. An equality on a linear combination does not imply that an
+/// individual summand is fixed.
+///
+/// # Errors
+///
+/// Rejects missing or extra annotations, and mismatched representations.
+pub fn check_deadlines<F: Field, R: Rank, S: crate::staging::MultiStageCircuit<F, R>>(
+    circuit: &crate::staging::MultiStage<F, R, S>,
+    obligations: &[Deadline],
+) -> Result<()> {
+    let mut recording = Recording::raw_of(circuit)?;
+    let ranges = S::Last::gate_ranges();
+    let counts = S::Last::value_counts();
+    for obligation in obligations {
+        let name = obligation.name;
+        let Some(wires) = recording.deadlines.remove(&(name, obligation.round)) else {
+            return refuse(format!("missing deadline on {name}"));
+        };
+        if wires.len() != obligation.slots.len() || wires.is_empty() {
+            return refuse(format!("incomplete representation for {name}"));
+        }
+        for (wire, &slot) in wires.into_iter().zip(&obligation.slots) {
+            let gate = 1 + slot / 2;
+            let reserved = ranges.iter().zip(&counts).any(|(range, &values)| {
+                range.contains(&gate) && slot - 2 * (range.start - 1) < values
+            });
+            let expected = 4 * gate + if slot.is_multiple_of(2) { 0 } else { 3 };
+            if !reserved || recording.expand(vec![(wire, F::ONE)]) != [(expected as u32, F::ONE)] {
+                return refuse(format!(
+                    "component of {name} is not committed in slot {slot}"
+                ));
+            }
+        }
+    }
+    if !recording.deadlines.is_empty() {
+        return refuse("deadline without a verified stage home".into());
     }
     Ok(())
 }

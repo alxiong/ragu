@@ -198,6 +198,12 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
         let inner_error =
             inner_error.enforced(dr, witness.as_ref().map(|w| w.inner_error_witness))?;
 
+        use crate::internal::{deadlines::before, transcript};
+        before::<transcript::Y>().bind(dr, |b| b.value("native.preamble", &preamble))?;
+        before::<transcript::Mu>().bind(dr, |b| b.value("native.inner_error", &inner_error))?;
+        before::<transcript::MuPrime>()
+            .bind(dr, |b| b.value("native.outer_error", &outer_error))?;
+
         let allocator = &mut Standard::new();
         let mut unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 

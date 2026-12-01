@@ -269,6 +269,10 @@ pub trait Driver<'dr>: DriverTypes<ImplWire = Self::Wire, ImplField = Self::F> +
     /// local representation, in the protocol's encoding order.
     fn public_field(&mut self, _name: &'static str, _owner: bool, _wires: &[Self::Wire]) {}
 
+    /// Record one component of a named prefix obligation in gadget traversal order.
+    /// Ordinary synthesis does not emit a constraint for this annotation.
+    fn bind_before(&mut self, _name: &'static str, _round: usize, _wire: &Self::Wire) {}
+
     /// Returns a virtual wire that has a fixed constant value.
     fn constant(&mut self, value: Coeff<Self::F>) -> Self::Wire {
         self.add(|lc| lc.add_term(&Self::ONE, value))

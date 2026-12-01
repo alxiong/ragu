@@ -232,6 +232,18 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
     ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, Self::Aux<'source>>>> {
         let (dr, stages) = common::load_all(dr, &witness)?;
 
+        use crate::internal::{deadlines::before, transcript};
+        before::<transcript::W>().bind(dr, |b| b.value("nested.preamble", &stages.preamble))?;
+        before::<transcript::Y>().bind(dr, |b| b.value("nested.s_prime", &stages.s_prime))?;
+        before::<transcript::Mu>()
+            .bind(dr, |b| b.value("nested.inner_error", &stages.inner_error))?;
+        before::<transcript::MuPrime>()
+            .bind(dr, |b| b.value("nested.outer_error", &stages.outer_error))?;
+        before::<transcript::X>().bind(dr, |b| b.value("nested.ab", &stages.ab))?;
+        before::<transcript::Alpha>().bind(dr, |b| b.value("nested.query", &stages.query))?;
+        before::<transcript::U>().bind(dr, |b| b.value("nested.f", &stages.f))?;
+        before::<transcript::PreBeta>().bind(dr, |b| b.value("nested.eval", &stages.eval))?;
+
         // The walk's contracts: points on the curve, and the endoscalar
         // stage's bit wires bits with its product wires the products of those
         // bits, each gadget re-emitted on the stage's wires.

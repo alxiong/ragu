@@ -134,6 +134,7 @@ pub(super) enum Atom {
 pub(super) struct Recording<F> {
     /// Root operations in emission order, including the SYSTEM and reserved gates.
     pub(super) atoms: Vec<Atom>,
+    pub(super) deadlines: BTreeMap<(&'static str, usize), Vec<u32>>,
     pub(super) fields: Vec<(&'static str, bool, Vec<u32>)>,
     /// The gates the circuit allocates, the SYSTEM gate included.
     pub(super) num_gates: usize,
@@ -314,6 +315,7 @@ impl<F: Field> Prober<F> {
             recording: Recording {
                 atoms: Vec::new(),
                 fields: Vec::new(),
+                deadlines: BTreeMap::new(),
                 num_gates: 0,
                 virtuals: Vec::new(),
                 adds: 0,
@@ -384,6 +386,14 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
     const ONE: u32 = ONE;
 
     const RECORD_PUBLIC_FIELDS: bool = true;
+
+    fn bind_before(&mut self, name: &'static str, round: usize, wire: &u32) {
+        self.recording
+            .deadlines
+            .entry((name, round))
+            .or_default()
+            .push(*wire);
+    }
 
     fn public_field(&mut self, name: &'static str, owner: bool, wires: &[u32]) {
         self.recording.fields.push((name, owner, wires.to_vec()));

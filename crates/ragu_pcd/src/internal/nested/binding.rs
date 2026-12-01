@@ -124,6 +124,20 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
         pairs.extend([(start, *x), (start + 1, *y)]);
         links.push((role, bridge));
     }
+    use crate::internal::deadlines::stage;
+    ragu_circuits::paging::check_deadlines(
+        circuit,
+        &[
+            stage::<_, R, stages::preamble::Stage<C, R, P>, W>("nested.preamble")?,
+            stage::<_, R, stages::s_prime::Stage<C, R, P>, Y>("nested.s_prime")?,
+            stage::<_, R, stages::inner_error::Stage<C, R, P>, Mu>("nested.inner_error")?,
+            stage::<_, R, stages::outer_error::Stage<C, R, P>, MuPrime>("nested.outer_error")?,
+            stage::<_, R, stages::ab::Stage<C, R, P>, X>("nested.ab")?,
+            stage::<_, R, stages::query::Stage<C, R, P>, Alpha>("nested.query")?,
+            stage::<_, R, stages::f::Stage<C, R, P>, U>("nested.f")?,
+            stage::<_, R, stages::eval::Stage<C, R, P>, PreBeta>("nested.eval")?,
+        ],
+    )?;
     check_stage_bindings(circuit, 5 + 2 * Export::ALL.len(), &pairs)?;
     let fold = Bindings(links);
     use Export::{

@@ -136,11 +136,19 @@ impl<C: ProfiledCycle, R: Rank> MultiStageCircuit<C::CircuitField, R> for Circui
 
         // Enforced: every point the walk consumes lies on the curve.
         let inputs = witness.as_ref().map(|w| w.inputs);
-        let _ = binding.enforced(dr, inputs.as_ref().map(|i| &i.binding))?;
+        let binding = binding.enforced(dr, inputs.as_ref().map(|i| &i.binding))?;
         let preamble = preamble.enforced(dr, inputs.as_ref().map(|i| &i.preamble))?;
         let registry_wx = registry_wx.enforced(dr, inputs.as_ref().map(|i| &i.registry_wx))?;
         let ab = ab.enforced(dr, inputs.as_ref().map(|i| &i.ab))?;
         let f = f.enforced(dr, inputs.as_ref().map(|i| &i.f))?;
+        use crate::internal::{deadlines::before, transcript};
+        before::<transcript::W>().bind(dr, |b| b.value("native.points_binding", &binding))?;
+        before::<transcript::W>().bind(dr, |b| b.value("native.points_preamble", &preamble))?;
+        before::<transcript::Y>()
+            .bind(dr, |b| b.value("native.points_registry_wx", &registry_wx))?;
+        before::<transcript::X>().bind(dr, |b| b.value("native.points_ab", &ab))?;
+        before::<transcript::U>().bind(dr, |b| b.value("native.points_f", &f))?;
+
         let walk = walk.unenforced(dr, witness.as_ref().map(|w| w.walk))?;
 
         let allocator = &mut Standard::new();

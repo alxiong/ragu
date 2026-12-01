@@ -236,6 +236,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
 
         let query = query.unenforced(dr, witness.as_ref().map(|w| w.query_witness))?;
         let eval = eval.unenforced(dr, witness.as_ref().map(|w| w.eval_witness))?;
+        use crate::internal::{deadlines::before, transcript};
+        before::<transcript::Alpha>().bind(dr, |b| b.value("native.query", &query))?;
+        before::<transcript::PreBeta>().bind(dr, |b| b.value("native.eval", &eval))?;
+
         // Export deadline-bound copies of the online helper chain. The
         // parent and terminal targets use its actual rx commitments. The
         // input stage's commitment is a point in the binding stage, whose
