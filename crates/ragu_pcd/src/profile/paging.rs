@@ -1063,19 +1063,6 @@ impl<F: Field> Plans<F> {
     pub(crate) fn assignments(&self) -> Vec<&ragu_circuits::paging::composition::PageAssignment> {
         self.generated.iter().map(|page| &page.measured).collect()
     }
-    #[cfg(test)]
-    pub(crate) fn root_range(&self, operation: Circuit) -> core::ops::Range<usize> {
-        self.generated
-            .iter()
-            .find_map(|page| {
-                page.members
-                    .iter()
-                    .position(|&op| op == operation)
-                    .map(|i| page.page.root_range(i))
-            })
-            .expect("operation in generated fold")
-    }
-
     pub(crate) fn trace<'source, R: Rank, S: Pageable<F, R> + Pinned>(
         &self,
         circuit: MultiStage<F, R, S>,

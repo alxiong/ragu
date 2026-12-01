@@ -24,6 +24,24 @@ use crate::{
     step::{Encoded, Index, Oracles, Step},
 };
 
+/// The constituent snapshots exercise custom profiles which still request the
+/// original circuits. The built-in profiles have separate physical-page pins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Constituents;
+impl crate::profile::Profile for Constituents {
+    const NAME: &'static str = "constituent-snapshots";
+    const NATIVE_EXTENSION: usize = 0;
+    const NESTED_EXTENSION: usize = 0;
+    const PACKED_FOLD: bool = false;
+    type Context<'params, Base, Rk, B>
+        = ()
+    where
+        Base: crate::ipa::IpaCycle
+            + crate::profile::ProfiledCycle<Profile = crate::profile::Standard>,
+        Rk: Rank,
+        B: crate::SelectableBackend;
+}
+
 /// A step with unit headers and no witness.
 pub(crate) struct UnitStep;
 
@@ -70,6 +88,9 @@ pub(crate) struct Twin;
 
 impl Profile for Twin {
     const NAME: &'static str = "twin";
+    const FOLD_PAGES: Option<[usize; 2]> = Standard::FOLD_PAGES;
+    const FOLD_CARRY: [usize; 2] = Standard::FOLD_CARRY;
+    const NESTED_PREFIX_PAGES: usize = Standard::NESTED_PREFIX_PAGES;
     const NATIVE_EXTENSION: usize = 0;
     const NESTED_EXTENSION: usize = 0;
 

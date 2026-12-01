@@ -486,7 +486,31 @@ where
     Ok(constraints.hold(&coefficients))
 }
 
-fn nested_collapse_trace(proof: &Proof<C, R>) -> sparse::Polynomial<Fq, R> {
+// These checks inspect the wires of the standalone collapse gadgets. Exercise
+// the custom profile which actually registers those gadgets, so their traces
+// have precisely the wire addresses the checks inspect. The end-to-end
+// proof checks in this module use the production Standard fold.
+use crate::profile::{Profiled, testing::Constituents};
+type TraceCycle = Profiled<C, Constituents>;
+type TraceApp = crate::Application<'static, TraceCycle, R, HEADER_SIZE>;
+type TraceSeed = support::HashStep<(), (), 0, TraceCycle>;
+type TraceMerge = support::HashStep<Value, Value, 1, TraceCycle>;
+type TraceLeft = support::HashStep<(), Value, 2, TraceCycle>;
+type TraceRight = support::HashStep<Value, (), 3, TraceCycle>;
+
+fn with_collapse_traces<T>(f: impl FnOnce(&TraceApp) -> T) -> T {
+    std::thread_local! {
+        static APP: TraceApp = ApplicationBuilder::<TraceCycle, R, HEADER_SIZE>::new()
+            .register(TraceSeed::new()).unwrap()
+            .register(TraceMerge::new()).unwrap()
+            .register(TraceLeft::new()).unwrap()
+            .register(TraceRight::new()).unwrap()
+            .finalize(crate::pasta::baked()).unwrap();
+    }
+    APP.with(f)
+}
+
+fn nested_collapse_trace(proof: &Proof<TraceCycle, R>) -> sparse::Polynomial<Fq, R> {
     let mut nested_trace = proof[nested::RxIndex::Collapse].clone();
     for stage in nested::RxIndex::STAGES {
         nested_trace.add_assign(&proof[stage]);
@@ -494,51 +518,29 @@ fn nested_collapse_trace(proof: &Proof<C, R>) -> sparse::Polynomial<Fq, R> {
     nested_trace
 }
 
-// The low-level mutation checks below address the standalone gadget's wires.
-// Copy its root segment out of the actual committed page; shared stage wires
-// keep their positions. Collapse has no child routines.
-fn native_collapse_trace(app: &support::App, proof: &Proof<C, R>) -> sparse::Polynomial<Fp, R> {
-    let range = app
-        .native_plans
-        .root_range(crate::profile::paging::Circuit::Collapse);
-    type Last = native::stages::inner_error::Stage<
-        C,
-        R,
-        HEADER_SIZE,
-        native::RevdotParameters<crate::profile::Standard>,
-    >;
-    let first = Last::skip_gates() + Last::num_gates();
+fn native_collapse_trace(proof: &Proof<TraceCycle, R>) -> sparse::Polynomial<Fp, R> {
     let mut trace = proof[native::RxIndex::Collapse].clone();
     trace.add_assign(&proof.native_preamble_rx);
     trace.add_assign(&proof.native_outer_error_rx);
     trace.add_assign(&proof.native_inner_error_rx);
-    let source: Vec<_> = trace.iter_coeffs().collect();
-    let mut result = source.clone();
-    let slots = |i: usize| [2 * R::n() - 1 - i, 2 * R::n() + i, i, 4 * R::n() - 1 - i];
-    for (i, gate) in range.enumerate() {
-        for (dst, src) in slots(first + i).into_iter().zip(slots(gate)) {
-            result[dst] = source[src];
-        }
-    }
-    sparse::Polynomial::from_coeffs(result)
+    trace
 }
 
 fn check_proof_guards(
-    app: &support::App,
-    proof: &Proof<C, R>,
+    proof: &Proof<TraceCycle, R>,
     case: &str,
     exempt: bool,
     native_delta: Fp,
     nested_delta: Fq,
 ) -> Result<()> {
-    let native_trace = native_collapse_trace(app, proof);
+    let native_trace = native_collapse_trace(proof);
     assert_eq!(
         accepts_wrong_c(
             native::circuits::collapse::Circuit::<
-                C,
+                TraceCycle,
                 R,
                 HEADER_SIZE,
-                native::RevdotParameters<crate::profile::Standard>,
+                native::RevdotParameters<Constituents>,
             >::new(),
             &native_trace,
             native_c_position(),
@@ -554,7 +556,7 @@ fn check_proof_guards(
             MultiStage::new(nested::circuits::collapse::Circuit::<
                 EqAffine,
                 R,
-                crate::profile::Standard,
+                Constituents,
             >::new()),
             &nested_collapse_trace(proof),
             0, // c_n is the first slot in the nested unified instance.
@@ -569,12 +571,12 @@ fn check_proof_guards(
 
 #[test]
 fn nested_collapse_uses_challenge_stage_y_even_in_bootstrap() -> Result<()> {
-    support::with_app(|app| {
+    with_collapse_traces(|app| {
         let bootstrap = app.bootstrap_pcd();
         let mut rng = StdRng::seed_from_u64(873008);
         let (ordinary, _) = app.fuse(
             &mut rng,
-            Seed::new(),
+            TraceSeed::new(),
             Fp::from(7),
             bootstrap.clone(),
             bootstrap.clone(),
@@ -583,14 +585,12 @@ fn nested_collapse_uses_challenge_stage_y_even_in_bootstrap() -> Result<()> {
         assert!(app.verify_uncompressed(&ordinary, StdRng::seed_from_u64(873010))?);
 
         let stage_wires =
-            stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, crate::profile::Standard>>(
-                |stage| {
-                    Ok(vec![
-                        *stage.pairs[challenges::Y].lift.wire(),
-                        *stage.base_case.lift.wire(),
-                    ])
-                },
-            )?;
+            stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, Constituents>>(|stage| {
+                Ok(vec![
+                    *stage.pairs[challenges::Y].lift.wire(),
+                    *stage.base_case.lift.wire(),
+                ])
+            })?;
         let y_degree = wire_degree::<R>(stage_wires[0]);
         let sign_degree = wire_degree::<R>(stage_wires[1]);
 
@@ -605,7 +605,7 @@ fn nested_collapse_uses_challenge_stage_y_even_in_bootstrap() -> Result<()> {
             let circuit = MultiStage::new(nested::circuits::collapse::Circuit::<
                 EqAffine,
                 R,
-                crate::profile::Standard,
+                Constituents,
             >::new());
             let (output, _) = circuit.witness(&mut constraints, Empty)?.into_parts();
             let instance_y = output.y.wire();
@@ -651,8 +651,8 @@ fn nested_collapse_uses_challenge_stage_y_even_in_bootstrap() -> Result<()> {
 /// coordinate of an honest trace leaves the circuit unsatisfied.
 #[test]
 fn nested_collapse_holds_every_walked_point_to_another_stage() -> Result<()> {
-    type Points = nested::PointsStage<EqAffine, crate::profile::Standard>;
-    type Challenges = challenges::Stage<EqAffine, R, crate::profile::Standard>;
+    type Points = nested::PointsStage<EqAffine, Constituents>;
+    type Challenges = challenges::Stage<EqAffine, R, Constituents>;
 
     let n = R::n();
     let degrees = |wires: Vec<usize>| wires.into_iter().map(wire_degree::<R>).collect::<Vec<_>>();
@@ -670,8 +670,11 @@ fn nested_collapse_holds_every_walked_point_to_another_stage() -> Result<()> {
         }
         Ok(wires)
     })?);
-    assert_eq!(walked.len(), 2 * nested::NUM_ENDOSCALING_POINTS);
-    assert_eq!(interstitials.len(), 2 * nested::NUM_ENDOSCALING_STEPS);
+    assert_eq!(walked.len(), 2 * nested::NumPoints::<Constituents>::LEN);
+    assert_eq!(
+        interstitials.len(),
+        2 * <nested::NumSteps<Constituents> as ragu_primitives::vec::Len>::len()
+    );
 
     // The gate of a stage value's wire, which is an a wire or a d wire.
     let stage_gate = |degree: usize| match degree / n {
@@ -691,7 +694,7 @@ fn nested_collapse_holds_every_walked_point_to_another_stage() -> Result<()> {
     MultiStage::new(nested::circuits::collapse::Circuit::<
         EqAffine,
         R,
-        crate::profile::Standard,
+        Constituents,
     >::new())
     .witness(&mut constraints, Empty)?;
 
@@ -733,12 +736,12 @@ fn nested_collapse_holds_every_walked_point_to_another_stage() -> Result<()> {
         );
     }
 
-    support::with_app(|app| {
+    with_collapse_traces(|app| {
         let bootstrap = app.bootstrap_pcd();
         let mut rng = StdRng::seed_from_u64(873011);
         let (ordinary, _) = app.fuse(
             &mut rng,
-            Seed::new(),
+            TraceSeed::new(),
             Fp::from(7),
             bootstrap.clone(),
             bootstrap.clone(),
@@ -765,22 +768,22 @@ fn nested_collapse_holds_every_walked_point_to_another_stage() -> Result<()> {
 }
 
 fn check_guards(
-    app: &support::App,
+    app: &TraceApp,
     inputs: &support::Inputs,
     native_delta: Fp,
     nested_delta: Fq,
 ) -> Result<()> {
     let mut rng = inputs.prover_rng();
     let unit = app.bootstrap_pcd();
-    let left = app.seed(&mut rng, Seed::new(), inputs.left)?.0;
-    let right = app.seed(&mut rng, Seed::new(), inputs.right)?.0;
+    let left = app.seed(&mut rng, TraceSeed::new(), inputs.left)?.0;
+    let right = app.seed(&mut rng, TraceSeed::new(), inputs.right)?.0;
     let cases = [
         (
             "both_unit",
             false,
             app.fuse(
                 &mut rng,
-                Seed::new(),
+                TraceSeed::new(),
                 inputs.salt,
                 unit.clone(),
                 unit.clone(),
@@ -792,7 +795,7 @@ fn check_guards(
             false,
             app.fuse(
                 &mut rng,
-                UnitLeft::new(),
+                TraceLeft::new(),
                 inputs.salt + Fp::ONE,
                 unit.clone(),
                 right.clone(),
@@ -804,7 +807,7 @@ fn check_guards(
             false,
             app.fuse(
                 &mut rng,
-                UnitRight::new(),
+                TraceRight::new(),
                 inputs.salt + Fp::from(2),
                 left.clone(),
                 unit,
@@ -816,7 +819,7 @@ fn check_guards(
             false,
             app.fuse(
                 &mut rng,
-                Merge::new(),
+                TraceMerge::new(),
                 inputs.salt + Fp::from(3),
                 left,
                 right,
@@ -827,7 +830,6 @@ fn check_guards(
     let bootstrap = app.bootstrap_pcd();
     assert!(app.verify_uncompressed(&bootstrap, inputs.verifier_rng())?);
     check_proof_guards(
-        app,
         bootstrap.proof(),
         "bootstrap",
         true,
@@ -839,7 +841,7 @@ fn check_guards(
             app.verify_uncompressed(&pcd, inputs.verifier_rng())?,
             "{case}: honest proof"
         );
-        check_proof_guards(app, pcd.proof(), case, exempt, native_delta, nested_delta)?;
+        check_proof_guards(pcd.proof(), case, exempt, native_delta, nested_delta)?;
     }
     Ok(())
 }
@@ -941,7 +943,7 @@ proptest! {
         native_delta in strategies::nonzero_prime_field_element::<Fp>(),
         nested_delta in strategies::nonzero_prime_field_element::<Fq>(),
     ) {
-        support::with_app(|app| check_guards(app, &inputs, native_delta, nested_delta)).unwrap();
+        with_collapse_traces(|app| check_guards(app, &inputs, native_delta, nested_delta)).unwrap();
     }
 }
 
@@ -1627,11 +1629,11 @@ fn native_preamble_swapped_after_y_is_rejected() {
 /// this circuit.
 #[test]
 fn preamble_bridge_hash_must_match_unified_bridge_hash() -> Result<()> {
-    support::with_app(|app| {
+    with_collapse_traces(|app| {
         let mut rng = StdRng::seed_from_u64(9470);
         let unit = app.bootstrap_pcd();
         let (honest, ()) = app
-            .fuse(&mut rng, Seed::new(), Fp::from(8), unit.clone(), unit)
+            .fuse(&mut rng, TraceSeed::new(), Fp::from(8), unit.clone(), unit)
             .expect("the honest seed assembles a proof");
 
         let mut constraints = TraceConstraints {
@@ -1639,22 +1641,23 @@ fn preamble_bridge_hash_must_match_unified_bridge_hash() -> Result<()> {
             linear: Vec::new(),
         };
         let circuit = native::circuits::collapse::Circuit::<
-            C,
+            TraceCycle,
             R,
             HEADER_SIZE,
-            native::RevdotParameters<crate::profile::Standard>,
+            native::RevdotParameters<Constituents>,
         >::new();
         circuit.witness(&mut constraints, Empty)?;
 
         let proof = honest.proof();
-        let trace = native_collapse_trace(app, proof);
+        let trace = native_collapse_trace(proof);
         let coefficients: Vec<_> = trace.iter_coeffs().collect();
         assert!(constraints.hold(&coefficients), "honest collapse trace");
 
-        let point_wires =
-            stage_wire_indices::<_, R, native::stages::preamble::Stage<C, R, HEADER_SIZE>>(
-                |stage| wires_of(&stage.bridge_hash_commitment),
-            )?;
+        let point_wires = stage_wire_indices::<
+            _,
+            R,
+            native::stages::preamble::Stage<TraceCycle, R, HEADER_SIZE>,
+        >(|stage| wires_of(&stage.bridge_hash_commitment))?;
         assert_eq!(point_wires.len(), 2);
         for (coordinate, wire) in point_wires.into_iter().enumerate() {
             let degree = wire_degree::<R>(wire);

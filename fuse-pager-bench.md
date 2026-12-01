@@ -165,3 +165,7 @@ With the new **68/62** counts fed back into the children, the Aggregator needed 
 | **Compressed bytes, including envelope** | **5,760** | **5,920** | **16,800** | **19,040** |
 
 **Header width.** The compact Standard dimensions fit width 195. At 647 its native source needs 43,285 arithmetic gates and the full physical prefix leaves 2,598 per page. Its shortest routine-preserving cut takes 18 pages at those child dimensions. A separate wallet-rank profile with 23 native and 14 nested pages registered the same fold at width 647, using 459 native and 33 nested carries. Its larger children increased the native arithmetic to 46,076 gates. The 5,920-byte Standard measurement above uses the compact profile.
+
+At the measured child dimensions, even a hypothetical page with only SYSTEM and 4,094 arithmetic gates would take at least 10 native and 9 nested Standard pages. Aggregator's corresponding lower bound is 40 native and 40 nested. These are bounds on the measured sources. A smaller recursive proof also shortens the two source walks, so they are not bounds on a new fixed point.
+
+The width-4 and width-50 endpoints also passed the recursive proof, compression and decompression benchmark. Standard used 13/11 pages and 5,920 bytes at both widths. Aggregator used 68/62 pages and 19,040 bytes at width 4, and 74/72 pages and 19,552 bytes at width 50. All three widths include the serialization envelope.

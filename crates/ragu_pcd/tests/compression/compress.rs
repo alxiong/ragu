@@ -36,7 +36,7 @@ use crate::{
 type TestR = WalletRank;
 const HEADER_SIZE: usize = 4;
 type App = Application<'static, Pasta, TestR, HEADER_SIZE>;
-type NativeEval = native::stages::eval::Stage<Pasta, TestR, HEADER_SIZE>;
+type NativeEval = native::fold::inputs::Eval<Pasta, TestR, HEADER_SIZE>;
 
 /// A header carrying one field element.
 struct Value;

@@ -197,16 +197,15 @@ ApplicationBuilder::<Pasta, R<14>, 9>::new()
 **Rule of thumb**: Use the minimum size that fits your data. Don't
 over-allocate.
 
-**Upper bound**: the header size is bounded by the gates a circuit may
-hold. Ragu's challenge binder circuits load the headers of both children
-and the step's own beside the online openings and the bridge-hash point,
-and a header too large for them fails `finalize` with
-`Error: exceeded the maximum number of gates`. At `R<14>`, the wallet rank,
-the largest header size for the Standard profile is 647 elements. Profiles
-with extensions can have a lower limit because their additional claims and
-commitments also consume gates: the extended profile of the test suite
-stops at 373. The test `test_header_capacity_at_finalize` pins both bounds. Check capacity with `finalize`
-for the selected profile and registered application.
+At wallet rank, each physical circuit has 4,095 gates for its stages, carries
+and arithmetic. Standard's 13 native and 11 nested pages accommodate a
+195-element header. A 647-element header needs a larger proof shape. At
+that width, the same monolithic fold registers with 23 native and 14 nested
+pages, carry capacities of 1,024 and 128 values, and four nested pages ending
+at the bridge preamble. Applications can select those constants through
+`Profile`. The statement-extension example has its own limit of 373 elements.
+`test_header_capacity_at_finalize` exercises the three layouts. Check capacity
+with `finalize` for the selected profile and application.
 
 ### Changing Header Size
 

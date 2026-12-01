@@ -46,10 +46,7 @@ pub(crate) mod support {
         header::{Header, Padding, Suffix},
         internal::{
             Side,
-            native::{
-                self,
-                stages::{eval as native_eval, points::BindingStage, preamble as native_preamble},
-            },
+            native::{self, fold::inputs, stages::points::BindingStage},
             nested::{
                 self,
                 stages::{eval as nested_eval, preamble, s_prime},
@@ -80,15 +77,18 @@ pub(crate) mod support {
     }
 
     /// Hash both child headers and an independent salt into an application header.
-    pub(crate) struct HashStep<L, H, const I: usize>(PhantomData<(L, H)>);
+    pub(crate) struct HashStep<L, H, const I: usize, Cy = C>(PhantomData<(L, H, Cy)>);
 
-    impl<L, H, const I: usize> HashStep<L, H, I> {
+    impl<L, H, const I: usize, Cy> HashStep<L, H, I, Cy> {
         pub(crate) fn new() -> Self {
             Self(PhantomData)
         }
     }
 
-    impl<L: Header<Fp>, H: Header<Fp>, const I: usize> Step<C> for HashStep<L, H, I> {
+    impl<L: Header<Fp>, H: Header<Fp>, const I: usize, Cy> Step<Cy> for HashStep<L, H, I, Cy>
+    where
+        Cy: Cycle<CircuitField = Fp, Params = <Pasta as Cycle>::Params>,
+    {
         const INDEX: Index = Index::new(I);
         type Witness<'source> = Fp;
         type Aux<'source> = ();
@@ -99,7 +99,7 @@ pub(crate) mod support {
         fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>, const N: usize>(
             &self,
             dr: &mut D,
-            _: &mut Oracles<'_, 'dr, D, C, Self>,
+            _: &mut Oracles<'_, 'dr, D, Cy, Self>,
             witness: DriverValue<D, Fp>,
             left: DriverValue<D, L::Data>,
             right: DriverValue<D, H::Data>,
@@ -119,7 +119,7 @@ pub(crate) mod support {
             let left = Encoded::new(dr, allocator, left)?;
             let right = Encoded::new(dr, allocator, right)?;
             let salt = Element::alloc(dr, allocator, witness)?;
-            let mut sponge = Sponge::new(dr, C::circuit_poseidon(crate::pasta::baked()));
+            let mut sponge = Sponge::new(dr, Cy::circuit_poseidon(crate::pasta::baked()));
             let mut inputs = Vec::new();
             left.clone().write(dr, &mut inputs)?;
             right.clone().write(dr, &mut inputs)?;
@@ -543,37 +543,31 @@ pub(crate) mod support {
             expected,
             "{side:?}: copied nested commitments"
         );
-        let circuit_id = stage_wire_indices::<
-            _,
-            R,
-            crate::internal::native::stages::preamble::Stage<C, R, HEADER_SIZE>,
-        >(|stage| {
-            let child = match side {
-                Side::Left => &stage.left,
-                Side::Right => &stage.right,
-            };
-            wires_of(&child.circuit_id)
-        })?;
+        let circuit_id =
+            stage_wire_indices::<_, R, inputs::Preamble<C, R, HEADER_SIZE>>(|stage| {
+                let child = match side {
+                    Side::Left => &stage.left,
+                    Side::Right => &stage.right,
+                };
+                wires_of(&child.circuit_id)
+            })?;
         assert_eq!(circuit_id.len(), 1);
         assert_eq!(
             StageReader::new(&parent.native_preamble_rx).read(circuit_id[0]),
             child.circuit_id().omega_j(),
             "{side:?}: copied circuit id"
         );
-        let native_claims = stage_wire_indices::<
-            _,
-            R,
-            crate::internal::native::stages::preamble::Stage<C, R, HEADER_SIZE>,
-        >(|stage| {
-            let child = match side {
-                Side::Left => &stage.left,
-                Side::Right => &stage.right,
-            };
-            let mut wires = wires_of(&child.unified.c)?;
-            wires.extend(wires_of(&child.unified.pre_beta)?);
-            wires.extend(wires_of(&child.unified.nested_challenges_commitment)?);
-            Ok(wires)
-        })?;
+        let native_claims =
+            stage_wire_indices::<_, R, inputs::Preamble<C, R, HEADER_SIZE>>(|stage| {
+                let child = match side {
+                    Side::Left => &stage.left,
+                    Side::Right => &stage.right,
+                };
+                let mut wires = wires_of(&child.unified.c)?;
+                wires.extend(wires_of(&child.unified.pre_beta)?);
+                wires.extend(wires_of(&child.unified.nested_challenges_commitment)?);
+                Ok(wires)
+            })?;
         let reader = StageReader::new(&parent.native_preamble_rx);
         let expected: Vec<_> = [child.native_c(), child.pre_beta()]
             .into_iter()
@@ -730,8 +724,8 @@ pub(crate) mod support {
 
         /// The wire's reservation index in its stage.
         pub(crate) fn index(self) -> Result<usize> {
-            type EvalStage = native_eval::Stage<C, R, HEADER_SIZE>;
-            type PreambleStage = native_preamble::Stage<C, R, HEADER_SIZE>;
+            type EvalStage = inputs::Eval<C, R, HEADER_SIZE>;
+            type PreambleStage = inputs::Preamble<C, R, HEADER_SIZE>;
             let wires = match self {
                 Self::EvalLeftP => stage_wire_indices::<Fp, R, EvalStage>(|out| {
                     wires_of(&out.evaluations.left.p_poly)
