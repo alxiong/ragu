@@ -1508,7 +1508,7 @@ mod aggregator {
         let params = crate::pasta::baked_aggregator();
         let native = Wide::native_extension();
         let mut registry = RegistryBuilder::<Fp, AggregatorRank>::new();
-        let mut pages = Registrar::new::<Wide>(false);
+        let mut pages = Registrar::new::<Wide>(false, H);
         pages
             .declare(Wide::native_extension_pages::<Pasta, AggregatorRank, H>(params).unwrap())
             .unwrap();
@@ -1585,7 +1585,7 @@ mod aggregator {
 
         let nested = Wide::nested_extension();
         let mut registry = RegistryBuilder::<Fq, AggregatorRank>::new();
-        let mut pages = Registrar::new::<Wide>(true);
+        let mut pages = Registrar::new::<Wide>(true, 0);
         pages
             .declare(Wide::nested_extension_pages::<Pasta, AggregatorRank>(params).unwrap())
             .unwrap();
@@ -1616,7 +1616,7 @@ mod aggregator {
             .unwrap();
             let more = alloc::vec![ExtensionPages::new(0, &more).unwrap()];
             assert!(matches!(
-                Registrar::new::<Wide>(true).declare(more),
+                Registrar::new::<Wide>(true, 0).declare(more),
                 Err(Error::Initialization(_))
             ));
             let checked =
@@ -1625,12 +1625,12 @@ mod aggregator {
                 .map(|_| ExtensionPages::new(0, &checked).unwrap())
                 .collect();
             assert!(matches!(
-                Registrar::new::<Wide>(true).declare(twice),
+                Registrar::new::<Wide>(true, 0).declare(twice),
                 Err(Error::Initialization(_))
             ));
         }
         // A build that leaves a page unregistered is refused.
-        let mut short = Registrar::new::<Wide>(true);
+        let mut short = Registrar::new::<Wide>(true, 0);
         short
             .declare(Wide::nested_extension_pages::<Pasta, AggregatorRank>(params).unwrap())
             .unwrap();

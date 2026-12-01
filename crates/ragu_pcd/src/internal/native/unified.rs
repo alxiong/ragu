@@ -25,7 +25,7 @@ use ragu_core::{
     maybe::Maybe,
 };
 use ragu_primitives::{
-    Element, Point, WithSuffix, allocator::Allocator, consistent::Consistent, io::Write,
+    Element, GadgetExt, Point, WithSuffix, allocator::Allocator, consistent::Consistent, io::Write,
 };
 
 use crate::{
@@ -125,6 +125,27 @@ macro_rules! unified_slot_new {
             Element::alloc(dr, allocator, w).map($challenge::new)
         })
     };
+}
+
+/// Observe the actual local wires of a used slot independently of the public
+/// wrapper that ultimately encodes the circuit's output.
+pub(crate) fn observe<'dr, D: Driver<'dr>, G: Gadget<'dr, D>>(
+    dr: &mut D,
+    name: &'static str,
+    owner: bool,
+    gadget: &G,
+) -> Result<()>
+where
+    G::Kind: Write<D::F>,
+{
+    let mut fields = alloc::vec::Vec::new();
+    gadget.write(dr, &mut fields)?;
+    let wires = fields
+        .iter()
+        .map(|element| element.wire().clone())
+        .collect::<alloc::vec::Vec<_>>();
+    dr.public_field(name, owner, &wires);
+    Ok(())
 }
 
 /// Generates the unified instance types: `Output`, `Instance`, `OutputBuilder`.
@@ -271,7 +292,10 @@ macro_rules! define_unified_instance {
                 dr: &mut D,
                 allocator: &mut A,
             ) -> Result<(Output<'dr, D, C>, DriverValue<D, Instance<C>>)> {
-                $( let $field = self.$field.take(dr, allocator)?; )+
+                $( let $field = self.$field.take_observed(dr, allocator, |dr, value, owner| {
+                    let value = unified_output_value!($field_type, value.clone());
+                    observe(dr, stringify!($field), owner, &value)
+                })?; )+
                 let output = Output {
                     $( $field: unified_output_value!($field_type, $field.0), )+
                 };
@@ -506,7 +530,22 @@ impl<'dr, D: Driver<'dr>, A, T: Clone, W: Copy + Send + Sync> Slot<'dr, D, A, T,
     /// needed) along with the coverage flag.
     ///
     /// Used during finalization to build the [`Output`] gadget.
+    #[cfg(test)]
     pub(crate) fn take(self, dr: &mut D, allocator: &mut A) -> Result<(T, bool)> {
+        self.take_observed(dr, allocator, |_, _, _| Ok(()))
+    }
+
+    pub(crate) fn take_observed(
+        self,
+        dr: &mut D,
+        allocator: &mut A,
+        observe: impl FnOnce(&mut D, &T, bool) -> Result<()>,
+    ) -> Result<(T, bool)> {
+        if D::RECORD_PUBLIC_FIELDS
+            && let Some(value) = &self.value
+        {
+            observe(dr, value, self.was_set)?;
+        }
         let value = self
             .value
             .map(Result::Ok)

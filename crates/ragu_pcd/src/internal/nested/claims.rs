@@ -321,41 +321,42 @@ pub fn ky_values<P: Profile, S: KySource>(source: &S) -> impl Iterator<Item = S:
 /// - One copy of the per-proof ones per extension circuit of profile `P`,
 ///   except the binding and online helper circuits, which use their targets
 pub fn ky_prefix<P: Profile, S: KySource>(source: &S) -> impl Iterator<Item = S::Ky> {
-    let num_steps = super::NumSteps::<P>::len();
-
-    source
-        .raw_c()
-        .chain(core::iter::repeat_n(source.ones(), num_steps).flatten())
-        .chain(source.unified_ky())
-        .chain(source.compute_v_ky())
-        .chain({
-            let extension = crate::profile::nested_extension::<P>();
-            let ones: Vec<S::Ky> = source.ones().collect();
-            let binding: Vec<S::Ky> = source.binding_ky().collect();
-            assert!(
-                extension.binding.is_none() || binding.len() == ones.len(),
-                "a profile with a binding circuit takes one binding value per proof"
-            );
-            let helper_ky: Vec<S::Ky> = source.online_helper_ky().collect();
-            let helper = crate::profile::online::stages::helper::<
-                P,
-                crate::profile::online::stages::Nested,
-            >();
-            assert!(
-                helper.is_none() || helper_ky.len() == ones.len(),
-                "an online batch takes one helper target per proof"
-            );
-            let bound = extension.binding.as_ref().map(|binding| binding.circuit);
-            (0..extension.circuits.len() as u32).flat_map(move |circuit| {
-                if bound == Some(circuit) {
-                    binding.clone()
-                } else if helper == Some(circuit) {
-                    helper_ky.clone()
-                } else {
-                    ones.clone()
-                }
-            })
+    let mut targets = Vec::new();
+    for target in paging::Circuit::nested_targets::<P>() {
+        use paging::Target::*;
+        match target {
+            Unified => targets.extend(source.unified_ky()),
+            NestedEvaluations => targets.extend(source.compute_v_ky()),
+            Unit => targets.extend(source.ones()),
+            _ => unreachable!("nested target"),
+        }
+    }
+    source.raw_c().chain(targets).chain({
+        let extension = crate::profile::nested_extension::<P>();
+        let ones: Vec<S::Ky> = source.ones().collect();
+        let binding: Vec<S::Ky> = source.binding_ky().collect();
+        assert!(
+            extension.binding.is_none() || binding.len() == ones.len(),
+            "a profile with a binding circuit takes one binding value per proof"
+        );
+        let helper_ky: Vec<S::Ky> = source.online_helper_ky().collect();
+        let helper =
+            crate::profile::online::stages::helper::<P, crate::profile::online::stages::Nested>();
+        assert!(
+            helper.is_none() || helper_ky.len() == ones.len(),
+            "an online batch takes one helper target per proof"
+        );
+        let bound = extension.binding.as_ref().map(|binding| binding.circuit);
+        (0..extension.circuits.len() as u32).flat_map(move |circuit| {
+            if bound == Some(circuit) {
+                binding.clone()
+            } else if helper == Some(circuit) {
+                helper_ky.clone()
+            } else {
+                ones.clone()
+            }
         })
+    })
 }
 
 /// [`KySource`] for the two child proofs of a fuse step, inside a driver.

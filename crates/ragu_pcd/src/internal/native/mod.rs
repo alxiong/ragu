@@ -975,7 +975,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
     // or, for a profile that pages it, its last page here and its other
     // pages and their masks in the extension's slots.
     use crate::profile::paging;
-    let mut pages = paging::Registrar::new::<C::Profile>(false);
+    let mut pages = paging::Registrar::new::<C::Profile>(false, HEADER_SIZE);
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::native_extension_pages::<C::Base, R, HEADER_SIZE>(params)?)?;
@@ -1167,7 +1167,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
         "internal circuit count mismatch"
     );
 
-    Ok((registry, pages.finish()?))
+    Ok((registry, pages.finish_fold()?))
 }
 
 #[cfg(test)]

@@ -126,7 +126,10 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
     }
     check_stage_bindings(circuit, 5 + 2 * Export::ALL.len(), &pairs)?;
     let fold = Bindings(links);
-    use Export::{A, B, PointsAb, PointsBinding, PointsF, PointsPreamble, PointsRegistryWx, Preamble, InnerError, OuterError, Query, Eval, RegistryXY, Online0, Online1};
+    use Export::{
+        A, B, Eval, InnerError, Online0, Online1, OuterError, PointsAb, PointsBinding, PointsF,
+        PointsPreamble, PointsRegistryWx, Preamble, Query, RegistryXY,
+    };
     fold.before::<W>()
         .bind(|b| b.each([PointsBinding, PointsPreamble, Online0, Online1]))?;
     fold.before::<Y>()

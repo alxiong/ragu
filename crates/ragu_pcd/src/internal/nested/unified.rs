@@ -331,12 +331,24 @@ impl<'dr, D: Driver<'dr>, A: Allocator<'dr, D>, C: Affine<Base = D::F>>
         dr: &mut D,
         allocator: &mut A,
     ) -> Result<(Output<'dr, D, C>, DriverValue<D, Instance<C>>)> {
-        let c = self.c.take(dr, allocator)?;
-        let v = self.v.take(dr, allocator)?;
-        let x = self.x.take(dr, allocator)?;
-        let y = self.y.take(dr, allocator)?;
-        let u = self.u.take(dr, allocator)?;
-        let exported = self.exported.take(dr, allocator)?;
+        let c = self.c.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "c", owner, v)
+        })?;
+        let v = self.v.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "v", owner, v)
+        })?;
+        let x = self.x.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "x", owner, &**v)
+        })?;
+        let y = self.y.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "y", owner, &**v)
+        })?;
+        let u = self.u.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "u", owner, &**v)
+        })?;
+        let exported = self.exported.take_observed(dr, allocator, |dr, v, owner| {
+            crate::internal::native::unified::observe(dr, "exported", owner, v)
+        })?;
         let output = Output {
             c: c.0,
             v: v.0,

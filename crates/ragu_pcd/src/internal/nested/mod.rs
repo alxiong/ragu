@@ -810,7 +810,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
     // whole or, for a profile that pages it, its last page here and its
     // other pages and their masks in the extension's slots.
     use crate::profile::paging;
-    let mut pages = paging::Registrar::new::<C::Profile>(true);
+    let mut pages = paging::Registrar::new::<C::Profile>(true, 0);
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::nested_extension_pages::<C::Base, R>(params)?)?;
@@ -957,7 +957,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
         "internal circuit count mismatch"
     );
 
-    Ok((registry, pages.finish()?))
+    Ok((registry, pages.finish_fold()?))
 }
 
 #[cfg(test)]

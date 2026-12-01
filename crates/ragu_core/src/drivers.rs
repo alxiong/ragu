@@ -262,6 +262,13 @@ pub trait Driver<'dr>: DriverTypes<ImplWire = Self::Wire, ImplField = Self::F> +
     /// Drivers guarantee that a fixed wire is assigned the value $1$.
     const ONE: Self::Wire;
 
+    /// Enables inspection of protocol field bindings during structural recording.
+    const RECORD_PUBLIC_FIELDS: bool = false;
+
+    /// Visit a protocol slot at its source use. The wires are the complete
+    /// local representation, in the protocol's encoding order.
+    fn public_field(&mut self, _name: &'static str, _owner: bool, _wires: &[Self::Wire]) {}
+
     /// Returns a virtual wire that has a fixed constant value.
     fn constant(&mut self, value: Coeff<Self::F>) -> Self::Wire {
         self.add(|lc| lc.add_term(&Self::ONE, value))

@@ -105,6 +105,8 @@ pub(super) struct Invocation {
     /// input gadget gives its wires: each a virtual wire that holds the
     /// caller's wire alone.
     pub(super) inputs: Range<usize>,
+    /// Names created inside this call, between its input and output interfaces.
+    pub(super) internal: Range<usize>,
     /// The caller's name for each wire of the invocation's output, in the
     /// order the output gadget gives its wires: each a virtual wire that
     /// holds the wire within the invocation alone.
@@ -132,6 +134,7 @@ pub(super) enum Atom {
 pub(super) struct Recording<F> {
     /// Root operations in emission order, including the SYSTEM and reserved gates.
     pub(super) atoms: Vec<Atom>,
+    pub(super) fields: Vec<(&'static str, bool, Vec<u32>)>,
     /// The gates the circuit allocates, the SYSTEM gate included.
     pub(super) num_gates: usize,
     /// The virtual wires: those [`Driver::add`] made, and the names the
@@ -310,6 +313,7 @@ impl<F: Field> Prober<F> {
         Prober {
             recording: Recording {
                 atoms: Vec::new(),
+                fields: Vec::new(),
                 num_gates: 0,
                 virtuals: Vec::new(),
                 adds: 0,
@@ -379,6 +383,12 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
     type Wire = u32;
     const ONE: u32 = ONE;
 
+    const RECORD_PUBLIC_FIELDS: bool = true;
+
+    fn public_field(&mut self, name: &'static str, owner: bool, wires: &[u32]) {
+        self.recording.fields.push((name, owner, wires.to_vec()));
+    }
+
     fn add(&mut self, lc: impl Fn(Self::LCadd) -> Self::LCadd) -> u32 {
         // Every call makes a virtual wire, so that a walk which only
         // counts the calls names the same ones.
@@ -436,6 +446,7 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         let invocation = Invocation {
             gates: gates..recording.num_gates,
             inputs: inputs..internal,
+            internal: internal..outputs,
             outputs: outputs..recording.virtuals.len(),
             constraints: constraints..recording.raw.len(),
             invocations: frame.calls,

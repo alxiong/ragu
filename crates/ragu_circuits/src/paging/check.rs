@@ -467,7 +467,7 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(
     }
     let mut found_body = Vec::new();
     let mut found_output = Vec::new();
-    for page in 0..plan.pages() {
+    for (page, calls) in expected_calls.iter().enumerate() {
         let recording = if page + 1 == plan.pages() {
             Recording::<F>::whole_of(&paged.last())?
         } else {
@@ -488,10 +488,10 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(
             } else {
                 Recording::<F>::raw_of(&paged.page(page))?
             };
-            if expected_calls[page].len() != page_recording.invocations.len() {
+            if calls.len() != page_recording.invocations.len() {
                 return refuse(format!("page {page} changes the source invocation count"));
             }
-            for (source, emitted) in expected_calls[page].iter().zip(&page_recording.invocations) {
+            for (source, emitted) in calls.iter().zip(&page_recording.invocations) {
                 compare_call(&body, source, &page_recording, emitted, &slots, &|wire| {
                     page_symbol(plan, layout, page, wire, body_gates, page_body)
                 })?;
@@ -736,4 +736,63 @@ pub fn check_stage_bindings<F: Field, R: Rank, S: crate::staging::MultiStageCirc
         ));
     }
     Ok(())
+}
+
+/// Check the source wires of every observed public-field use against the
+/// actual public Write in schema order. Returns the fields this circuit owns.
+///
+/// # Errors
+///
+/// Rejects unknown fields, truncated schemas and any component whose actual
+/// output expression differs from the local expression the circuit used.
+pub fn check_public_fields<F: Field, C: Circuit<F>>(
+    circuit: &C,
+    schema: &[(&'static str, usize)],
+    extension: usize,
+    suffix: bool,
+) -> Result<Vec<&'static str>> {
+    let record = Recording::encoded(circuit)?;
+    let required =
+        schema.iter().map(|(_, width)| width).sum::<usize>() + extension + usize::from(suffix);
+    if record.raw_outputs.len() != required {
+        return refuse(format!(
+            "public target expects {required} wires but the circuit writes {}",
+            record.raw_outputs.len()
+        ));
+    }
+    if suffix
+        && !record
+            .expand(vec![(
+                *record.raw_outputs.last().expect("suffix checked"),
+                F::ONE,
+            )])
+            .is_empty()
+    {
+        return refuse("public target has a nonzero suffix".into());
+    }
+    let mut owners = Vec::new();
+    for (name, owner, local) in &record.fields {
+        let mut start = 0;
+        let width = schema.iter().find_map(|(field, width)| {
+            if field == name {
+                return Some(*width);
+            }
+            start += *width;
+            None
+        });
+        if width != Some(local.len()) {
+            return refuse(format!("unknown or incomplete public field {name}"));
+        }
+        for (&source, &output) in local.iter().zip(&record.raw_outputs[start..]) {
+            if record.expand(vec![(source, F::ONE)]) != record.expand(vec![(output, F::ONE)]) {
+                return refuse(format!(
+                    "a local use of {name} differs from its public target"
+                ));
+            }
+        }
+        if *owner {
+            owners.push(*name);
+        }
+    }
+    Ok(owners)
 }

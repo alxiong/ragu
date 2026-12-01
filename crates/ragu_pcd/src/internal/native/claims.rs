@@ -12,7 +12,7 @@
 //! - [`build`]: Orchestrates claim building in unified order
 
 use alloc::{borrow::Cow, vec::Vec};
-use core::iter::{once, repeat_n};
+use core::iter::once;
 
 use ragu_circuits::{
     polynomials::{Rank, sparse},
@@ -27,32 +27,6 @@ use crate::{
     internal::revdot::{Builder, Source, sum_polynomials},
     profile::{Profile, paging},
 };
-
-/// Number of circuits using unified $k(y)$ in [`build`] before
-/// [`compute_v`]: [`hashes_2`] and [`collapse`].
-///
-/// These circuits use [`unified::InternalOutputKind`]. [`hashes_1`] comes
-/// before them and uses `unified_bridge_ky`, because its public inputs
-/// include the step's own output header and circuit id (see
-/// [`hashes_1::Output`]), and [`compute_v`] uses `compute_v_bridge_ky`,
-/// because its public inputs include the profile's online batch exports
-/// (see [`compute_v::Output`]).
-///
-/// [`hashes_1`]: crate::internal::native::circuits::hashes_1
-/// [`hashes_1::Output`]: crate::internal::native::circuits::hashes_1::Output
-/// [`hashes_2`]: crate::internal::native::circuits::hashes_2
-/// [`collapse`]: crate::internal::native::circuits::collapse
-/// [`compute_v`]: crate::internal::native::circuits::compute_v
-/// [`compute_v::Output`]: crate::internal::native::circuits::compute_v::Output
-/// [`unified::InternalOutputKind`]: crate::internal::native::unified::InternalOutputKind
-const NUM_UNIFIED_CIRCUITS_BEFORE_COMPUTE_V: usize = 2;
-
-/// Number of circuits using unified $k(y)$ in [`build`] after
-/// [`compute_v`]: the [`NUM_BINDERS`] `bind_challenges` circuits,
-/// and `bind_beta`; `bind_endoscalar` exports its own point target.
-///
-/// [`compute_v`]: crate::internal::native::circuits::compute_v
-const NUM_UNIFIED_CIRCUITS_AFTER_COMPUTE_V: usize = 1 + NUM_BINDERS;
 
 /// The points stages the walk's inputs are committed in, in chain order.
 const POINTS_INPUT_STAGES: [RxIndex; 5] = [
@@ -521,9 +495,6 @@ pub trait KySource {
 
     /// Base iterator over unified $k(y)$ values.
     ///
-    /// Will be repeated [`NUM_UNIFIED_CIRCUITS_BEFORE_COMPUTE_V`] times,
-    /// then [`NUM_UNIFIED_CIRCUITS_AFTER_COMPUTE_V`] times.
-    /// The `+ Clone` bound is required for `repeat_n` in [`ky_prefix`].
     fn unified_ky(&self) -> impl Iterator<Item = Self::Ky> + Clone;
 
     /// One value per proof for the `bind_endoscalar` circuit, after the
@@ -570,15 +541,22 @@ pub fn ky_values<P: Profile, S: KySource>(source: &S) -> impl Iterator<Item = S:
 /// and the `compute_v` bridge values from
 /// [`ProofInputs::compute_v_bridge_ky`](super::stages::preamble::ProofInputs::compute_v_bridge_ky).
 pub fn ky_prefix<P: Profile, S: KySource>(source: &S) -> impl Iterator<Item = S::Ky> {
+    let mut targets = Vec::new();
+    for target in paging::Circuit::native_targets::<P>() {
+        use paging::Target::*;
+        match target {
+            Header => targets.extend(source.unified_bridge_ky()),
+            Unified => targets.extend(source.unified_ky()),
+            NativeEvaluations => targets.extend(source.compute_v_bridge_ky()),
+            WalkBinding => targets.extend(source.bind_endoscalar_ky()),
+            Unit => targets.extend(source.ones()),
+            NestedEvaluations => unreachable!("native target"),
+        }
+    }
     source
         .raw_c()
         .chain(source.application_ky())
-        .chain(source.unified_bridge_ky())
-        .chain(repeat_n(source.unified_ky(), NUM_UNIFIED_CIRCUITS_BEFORE_COMPUTE_V).flatten())
-        .chain(source.compute_v_bridge_ky())
-        .chain(repeat_n(source.unified_ky(), NUM_UNIFIED_CIRCUITS_AFTER_COMPUTE_V).flatten())
-        .chain(source.bind_endoscalar_ky())
-        .chain(repeat_n(source.ones(), NumSteps::<P>::len()).flatten())
+        .chain(targets)
         .chain({
             let extension = crate::profile::native_extension::<P>();
             let ones: Vec<S::Ky> = source.ones().collect();

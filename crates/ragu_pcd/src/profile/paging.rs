@@ -227,7 +227,100 @@ pub enum Circuit {
     NestedEndoscalingStep(u32),
 }
 
+/// Public statement selected for one fold circuit in both generations of
+/// recursion and by the terminal decider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    Unified,
+    Header,
+    NativeEvaluations,
+    NestedEvaluations,
+    WalkBinding,
+    Unit,
+}
+
+impl Target {
+    fn extra<P: Profile>(self, header: usize) -> usize {
+        use online::stages::{
+            MeshPresent, Native, Nested, PhaseCoordinatesLen, PolynomialsLen, Present,
+        };
+        match self {
+            Self::Unified | Self::Unit => 0,
+            Self::Header => header + 1 + native::online::StepBindingLen::<P>::len(),
+            Self::NativeEvaluations => {
+                Present::<P, Native, 2>::len()
+                    + Present::<P, Nested, 6>::len()
+                    + PhaseCoordinatesLen::<P, Nested, 3>::len()
+                    + MeshPresent::<P, Native, 4>::len()
+                    + 2 * MeshPresent::<P, Nested, 2>::len()
+            }
+            Self::NestedEvaluations => {
+                Present::<P, Nested, 5>::len()
+                    + 2 * Present::<P, Native, 3>::len()
+                    + 2 * PolynomialsLen::<P, Native>::len()
+                    + MeshPresent::<P, Nested, 4>::len()
+            }
+            Self::WalkBinding => 2 * PolynomialsLen::<P, Nested>::len(),
+        }
+    }
+}
+
 impl Circuit {
+    pub(crate) fn target(self) -> Target {
+        match self {
+            Self::Hashes1 => Target::Header,
+            Self::ComputeV => Target::NativeEvaluations,
+            Self::NestedComputeV => Target::NestedEvaluations,
+            Self::BindEndoscalar => Target::WalkBinding,
+            Self::EndoscalingStep(_) | Self::NestedEndoscalingStep(_) => Target::Unit,
+            Self::Hashes2
+            | Self::Collapse
+            | Self::BindChallenges(_)
+            | Self::BindBeta
+            | Self::NestedCollapse => Target::Unified,
+        }
+    }
+
+    /// Source order of the circuit claims in the selected registry.
+    pub(crate) fn native_targets<P: Profile>() -> impl Iterator<Item = Target> {
+        use native::InternalCircuitIndex::*;
+        native::InternalCircuitIndex::all::<P>()
+            .into_iter()
+            .filter_map(|id| {
+                Some(
+                    match id {
+                        Hashes1Circuit => Self::Hashes1,
+                        Hashes2Circuit => Self::Hashes2,
+                        CollapseCircuit => Self::Collapse,
+                        ComputeVCircuit => Self::ComputeV,
+                        BindChallengesCircuit(k) => Self::BindChallenges(k),
+                        BindBetaCircuit => Self::BindBeta,
+                        BindEndoscalarCircuit => Self::BindEndoscalar,
+                        EndoscalingStep(k) => Self::EndoscalingStep(k),
+                        _ => return None,
+                    }
+                    .target(),
+                )
+            })
+    }
+
+    pub(crate) fn nested_targets<P: Profile>() -> impl Iterator<Item = Target> {
+        use nested::InternalCircuitIndex::*;
+        nested::InternalCircuitIndex::all::<P>()
+            .into_iter()
+            .filter_map(|id| {
+                Some(
+                    match id {
+                        Collapse => Self::NestedCollapse,
+                        ComputeV => Self::NestedComputeV,
+                        EndoscalingStep(k) => Self::NestedEndoscalingStep(k),
+                        _ => return None,
+                    }
+                    .target(),
+                )
+            })
+    }
+
     /// One side's circuits that profile `P` pages, each with its cut, in
     /// the order of their slots: the walk's steps after the others.
     fn paged<P: Profile>(nested: bool) -> Vec<(Self, PageCount)> {
@@ -561,6 +654,11 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
 /// extension slots they take, which come after every circuit.
 pub struct Registrar<'params, F: Field, R: Rank> {
     placements: Vec<Placement>,
+    schema: Vec<(&'static str, usize)>,
+    owners: alloc::collections::BTreeSet<&'static str>,
+    nested: bool,
+    header_size: usize,
+    extra: fn(Target, usize) -> usize,
     /// The stages and final masks of the extension before paging's entries.
     base: (usize, usize),
     /// Ordered stage IDs used by the claims for each profile-owned circuit.
@@ -717,7 +815,7 @@ impl<'params, F: Field, R: Rank> ExtensionPages<'params, F, R> {
 
 impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     /// A registrar for one side of profile `P`.
-    pub(crate) fn new<P: Profile>(nested: bool) -> Self {
+    pub(crate) fn new<P: Profile>(nested: bool, header_size: usize) -> Self {
         let (mut base, user_circuits) = if nested {
             base::<P, online::stages::Nested>()
         } else {
@@ -725,7 +823,20 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         };
         let placements = placements_over::<P>(&base, nested);
         base.circuits.truncate(user_circuits);
+        let mut schema = Vec::new();
+        if nested {
+            nested::unified::Coverage::default()
+                .for_each_slot(|name, _, width| schema.push((name, width)));
+        } else {
+            native::unified::Coverage::default()
+                .for_each_slot(|name, _, width| schema.push((name, width)));
+        }
         Registrar {
+            schema,
+            owners: Default::default(),
+            nested,
+            header_size,
+            extra: Target::extra::<P>,
             pending: placements.iter().map(|_| None).collect(),
             warmed: placements.iter().map(|_| None).collect(),
             plans: Plans {
@@ -786,6 +897,18 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         Ok(())
     }
 
+    /// Close the ownership ledger once all fold circuits have registered.
+    pub(crate) fn finish_fold(self) -> Result<Plans<F>> {
+        for (field, _) in &self.schema {
+            if !self.owners.contains(field) {
+                return Err(Error::Initialization(
+                    format!("unowned public field {field}").into(),
+                ));
+            }
+        }
+        self.finish()
+    }
+
     /// The pages every paged circuit was cut into, once every circuit is
     /// registered.
     ///
@@ -841,6 +964,22 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         S: Pageable<F, R> + Pinned,
         MultiStage<F, R, S>: 'params,
     {
+        let which = circuit.inner().which();
+        if !matches!(
+            which,
+            Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
+        ) {
+            for field in ragu_circuits::paging::check_public_fields(
+                &circuit,
+                &self.schema,
+                (self.extra)(which.target(), self.header_size),
+                !self.nested,
+            )? {
+                if !self.owners.insert(field) {
+                    return refuse(which, format!("public field {field} has two owners"));
+                }
+            }
+        }
         if const { S::PAGED } {
             self.paged(registry, circuit)
         } else {

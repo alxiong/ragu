@@ -690,7 +690,7 @@ fn body<F: Field>(recording: &Recording<F>, invocation: &Invocation) -> Body<F> 
     // The routine's name for each of the circuit's names it may use: its
     // inputs, then what it makes. One it has no name for is left as a wire
     // no routine holds, and a page that calls the routine is refused.
-    let names = invocation.inputs.start..invocation.outputs.start;
+    let names = invocation.inputs.start..invocation.internal.end;
     let mut renamed: Vec<u32> = (0..names.len())
         .map(|name| {
             if name < invocation.inputs.len() {

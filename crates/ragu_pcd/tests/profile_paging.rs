@@ -775,7 +775,7 @@ fn extension_pages_share_their_stages_and_stay_inside_the_user_declaration() {
     )
     .unwrap();
     let group = |first| ExtensionPages::new(first, &checked);
-    let registrar = || Registrar::new::<Profile>(true);
+    let registrar = || Registrar::new::<Profile>(true, 0);
     registrar().declare(vec![group(0).unwrap()]).unwrap();
     assert!(group(u32::MAX).is_err());
     // The next circuit belongs to the online helper.
