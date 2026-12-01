@@ -207,15 +207,15 @@ fn benchmark_width_19() -> Result<()> {
 struct Walk<const N: usize>;
 type Seven = Walk<7>;
 impl<const N: usize> Profile for Walk<N> {
-    const NAME: &'static str = if N == 7 {
-        "fold-census-seven"
-    } else {
-        "fold-census-nine"
+    const NAME: &'static str = match N {
+        7 => "fold-census-seven",
+        9 => "fold-census-nine",
+        _ => "fold-census-long-walk",
     };
     const NATIVE_EXTENSION: usize = 0;
     const NESTED_EXTENSION: usize = 0;
-    // Seven replays the previous source-sized custom recipe. Nine tests the
-    // next walk length at the production scalar partition.
+    // Seven replays the previous source-sized custom recipe. Longer walks
+    // use the production scalar partition.
     const NATIVE_FOLD_ENDS: &'static [u8] = if N == 7 {
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     } else {
@@ -406,5 +406,29 @@ fn nine_walk_budget() -> Result<()> {
     let (sg, sr) = (nested[0].gates, nested[0].constraints);
     println!("nine endoscalings: native {ng} gates and {nr} rows, nested {sg} gates and {sr} rows");
     assert!(ng.max(sg) > WalletRank::blind_gate() || nr.max(sr) >= WalletRank::num_coeffs());
+    Ok(())
+}
+
+/// Measure the ten-scaling candidate at its recursive shape. The own-gate
+/// count is what remains even if every ancestor reservation could be removed.
+#[test]
+#[ignore = "measure the arithmetic floor for ten complete walk updates"]
+fn ten_walk_budget() -> Result<()> {
+    type Ten = Profiled<Pasta, Walk<10>>;
+    let limit = WalletRank::blind_gate();
+    for steps in [
+        ragu_pcd::profile::paging::native_walk_census::<Ten, WalletRank>()?,
+        ragu_pcd::profile::paging::nested_walk_census::<Ten, WalletRank>()?,
+    ] {
+        // The first two steps are full. The last step can be shorter.
+        let first = &steps[0];
+        assert_eq!(first.own, steps[1].own);
+        let reserved: usize = first.stages.iter().map(|span| span.len()).sum();
+        assert_eq!(first.gates, 1 + reserved + first.own);
+        println!(
+            "{}: {} own + {reserved} stage + 1 system = {} gates, {} rows, limit {limit}",
+            first.name, first.own, first.gates, first.constraints
+        );
+    }
     Ok(())
 }

@@ -103,3 +103,16 @@ Both profiles passed end-to-end at widths 4, 19 and 50. Against PR #1045 at widt
 | Aggregator candidate beating 76 and 169 | 6 / 2 | 9 | 30 / 32 | **70** | **168** |
 
 These are shape calculations. The 17-page Standard target puts three native and two nested endoscalings on scalar pages, with the original number of stage commitments. Its six current native scalar pages consume 12,668 gates; three pages have room for only 12,285 even before adding the tail. This experiment must eliminate repeated reservations or encoding work, or reduce arithmetic at the smaller shape. The 70-page Aggregator target assumes the 60/38 cut, one fewer native scalar page, and nine scalings on both fields without new stage commitments. The first gate census should establish how much of each walk page's reserved path it actually reads. A win requires smaller measured compressed proofs as well as fewer registered circuits.
+
+### 6. Can stage placement fit ten complete endoscalings?
+
+The rank-14 gate limit is **4,095** on both sides. With ten endoscalings per step on both fields and the Standard scalar partition, the census measured the first full step at the candidate's own recursive dimensions.
+
+| Full ten-scaling step | Walk arithmetic | Reserved stage gates | SYSTEM gate | Total gates | Over budget |
+|---|---:|---:|---:|---:|---:|
+| Native | 4,371 | 185 | 1 | 4,557 | 462 |
+| Nested | 4,371 | 200 | 1 | 4,572 | 477 |
+
+Each hoisted scalar multiplication takes 433 gates. Adding the next input point takes three more, and folding its denominator into the shared nonzero check takes one. Discharging that check once gives `10 × (433 + 3 + 1) + 1 = 4,371` gates before any stage or SYSTEM gate. The digit products shared by all ten scalings are already hoisted. Each scaling operates on a new accumulator. Standard and Aggregator use the same arithmetic and rank, so even a free stage path would leave both profiles **277 gates over budget** once the SYSTEM gate is included. A replacement walk gadget would have to save at least that much for ten, or 462 native and 477 nested gates on the measured Standard paths. The production recipe and the verified numbers in iteration 4 still apply.
+
+Reproduce with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager ten_walk_budget -- --ignored --nocapture`. [Hoisted multiplication](crates/ragu_primitives/src/endoscalar.rs) · [Native walk](crates/ragu_pcd/src/internal/native/circuits/endoscaling_step.rs) · [Nested walk](crates/ragu_pcd/src/internal/shared/endoscalar.rs)
