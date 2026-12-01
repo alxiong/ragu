@@ -206,6 +206,15 @@ fn banks<R: Rank>(
     Ok(banks)
 }
 
+/// The unique origin of a stage value the honest prover must provide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Origin {
+    /// A logical protocol input, by source stage and slot.
+    Input(usize, usize),
+    /// A canonical copy, identified by its unique definition.
+    Carry(usize),
+}
+
 /// The checked stage roles to load and the target to evaluate for a page.
 pub struct PageBinding {
     stages: Vec<StageId>,
@@ -450,27 +459,70 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> RegularPages<F, R, S> {
     /// # Errors
     /// Reports missing input or carry values and unknown stages.
     pub fn stage_values(&self, stage: StageId, inputs: &[&[F]], carries: &[F]) -> Result<Vec<F>> {
+        self.fill_stage(stage, |origin| match origin {
+            Origin::Input(source, i) => inputs
+                .get(source)
+                .and_then(|values| values.get(i))
+                .copied()
+                .ok_or_else(|| invalid("missing source input")),
+            Origin::Carry(i) => carries
+                .get(i)
+                .copied()
+                .ok_or_else(|| invalid("missing carry value")),
+        })
+    }
+
+    fn origins(&self, stage: StageId) -> impl Iterator<Item = (usize, Origin)> + '_ {
+        self.input_homes
+            .iter()
+            .filter(move |(_, _, cell)| cell.0 == stage)
+            .map(|&(source, i, cell)| (cell.1, Origin::Input(source, i)))
+            .chain(
+                self.carry_homes
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, cell)| cell.0 == stage)
+                    .map(|(i, cell)| (cell.1, Origin::Carry(i))),
+            )
+    }
+
+    /// Build one stage when its message is due, asking the provider only for
+    /// that stage's occupied slots. Spare capacity contains zero.
+    ///
+    /// # Errors
+    /// Rejects unknown stages and propagates unavailable provider inputs.
+    pub fn fill_stage(
+        &self,
+        stage: StageId,
+        mut provide: impl FnMut(Origin) -> Result<F>,
+    ) -> Result<Vec<F>> {
         let bank = self
             .banks
             .get(&stage)
             .ok_or_else(|| invalid("unknown stage"))?;
         let mut values = vec![F::ZERO; bank.values];
-        for &(source, i, cell) in &self.input_homes {
-            if cell.0 == stage {
-                values[cell.1] = *inputs
-                    .get(source)
-                    .and_then(|source| source.get(i))
-                    .ok_or_else(|| invalid("missing source input"))?;
-            }
-        }
-        for (i, cell) in self.carry_homes.iter().enumerate() {
-            if cell.0 == stage {
-                values[cell.1] = *carries
-                    .get(i)
-                    .ok_or_else(|| invalid("missing carry value"))?;
-            }
+        for (slot, origin) in self.origins(stage) {
+            values[slot] = provide(origin)?;
         }
         Ok(values)
+    }
+
+    /// Check the dependencies of every value to be filled by the stage
+    /// provider against its scheduled squeeze.
+    ///
+    /// # Errors
+    /// Rejects a stage that needs a value unavailable at its message.
+    pub fn available_before(
+        &self,
+        stage: StageId,
+        round: usize,
+        availability: &super::availability::Availability<Origin>,
+    ) -> Result<()> {
+        if !self.banks.contains_key(&stage) {
+            return refuse("unknown witness stage".into());
+        }
+        self.origins(stage)
+            .try_for_each(|(_, origin)| availability.before(&origin, round))
     }
 
     fn projection<L: Stage<F, R> + 'static>(

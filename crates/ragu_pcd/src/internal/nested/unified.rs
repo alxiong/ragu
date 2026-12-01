@@ -64,7 +64,7 @@ const _: () = assert!(
 );
 
 /// A commitment in the ordered nested public instance.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Export {
     Preamble,
     InnerError,

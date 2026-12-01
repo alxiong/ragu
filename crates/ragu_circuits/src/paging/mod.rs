@@ -229,6 +229,7 @@ use crate::{
     staging::{MultiStage, MultiStageCircuit, Stage},
 };
 
+pub mod availability;
 mod check;
 pub mod composition;
 mod page;

@@ -106,6 +106,62 @@ impl<C: Marker> Before<'_, C> {
     }
 }
 
+/// Inputs to the opaque polynomial providers in the fuse rounds. Challenge
+/// dependencies are independent of the stage whose bridge carries the result.
+/// P is produced by the walk after the accepted PreBeta and is never absorbed.
+fn check_availability(links: &[(Export, RxIndex)]) -> Result<()> {
+    use ragu_circuits::paging::availability::{Availability, Need};
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Object {
+        Native(Export),
+        Bridge(Round),
+    }
+    use Object::{Bridge, Native};
+    let mut graph = Availability::default();
+    for role in Export::ALL {
+        let challenge = match role {
+            Export::PointsBinding | Export::PointsPreamble | Export::Online0 | Export::Online1 => {
+                None
+            }
+            Export::Preamble | Export::PointsRegistryWx => Some(Round::W),
+            Export::InnerError => Some(Round::Z),
+            Export::OuterError => Some(Round::Mu),
+            Export::A | Export::B | Export::PointsAb => Some(Round::MuPrime),
+            Export::Query | Export::RegistryXY => Some(Round::X),
+            Export::PointsF => Some(Round::Alpha),
+            Export::Eval => Some(Round::U),
+            Export::P => Some(Round::PreBeta),
+        };
+        graph.provide(Native(role), challenge.map(|r| Need::Squeeze(r as usize)))?;
+    }
+    for round in Round::ALL {
+        let Some(id) = round.bridge() else { continue };
+        // The nested payload is produced by the corresponding round's scalar
+        // and polynomial providers, in addition to its native point fields.
+        let last_coin = match round {
+            Round::W => None,
+            Round::Y => Some(Round::W),
+            Round::Mu => Some(Round::Z),
+            Round::MuPrime => Some(Round::Mu),
+            Round::X => Some(Round::MuPrime),
+            Round::Alpha => Some(Round::X),
+            Round::U => Some(Round::Alpha),
+            Round::PreBeta => Some(Round::U),
+            Round::Z => unreachable!("no message between Y and Z"),
+        };
+        graph.provide(
+            Bridge(round),
+            links
+                .iter()
+                .filter(|(_, bridge)| *bridge == id)
+                .map(|&(role, _)| Need::Value(Native(role)))
+                .chain(last_coin.map(|r| Need::Squeeze(r as usize))),
+        )?;
+        graph.before(&Bridge(round), round as usize)?;
+    }
+    Ok(())
+}
+
 /// Check the emitted relation first. Only successful coordinate links can
 /// supply evidence for a prefix obligation.
 pub(super) fn check<C: Affine, R: Rank, P: Profile>(
@@ -139,6 +195,7 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
         ],
     )?;
     check_stage_bindings(circuit, 5 + 2 * Export::ALL.len(), &pairs)?;
+    check_availability(&links)?;
     let fold = Bindings(links);
     use Export::{
         A, B, Eval, InnerError, Online0, Online1, OuterError, PointsAb, PointsBinding, PointsF,
@@ -160,6 +217,18 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_inner_error_message_cannot_contain_the_outer_witness() {
+        assert!(check_availability(&[(Export::OuterError, RxIndex::BridgeInnerError)]).is_err());
+        assert!(
+            check_availability(&[
+                (Export::InnerError, RxIndex::BridgeInnerError),
+                (Export::OuterError, RxIndex::BridgeOuterError)
+            ])
+            .is_ok()
+        );
+    }
 
     #[test]
     fn preambles_have_different_deadlines() {

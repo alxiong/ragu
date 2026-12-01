@@ -2196,6 +2196,12 @@ fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result
     assert_eq!(regular.page::<Left>(0)?.binding.stages(), &[0, 1]);
     assert_eq!(regular.last::<Right>()?.binding.stages(), &[0, 2]);
     assert!(regular.last::<Left>().is_err());
+    use super::availability::{Availability, Need};
+    let mut providers = Availability::default();
+    providers.provide(regular::Origin::Carry(0), [Need::Squeeze(3)])?;
+    assert!(regular.available_before(0, 3, &providers).is_err());
+    assert!(regular.available_before(0, 4, &providers).is_ok());
+    assert!(regular.available_before(2, 0, &providers).is_ok());
     let captured = regular.capture(())?;
     assert_eq!(captured.carry.len(), 1);
     let arbitrary = Fp::from(17);
