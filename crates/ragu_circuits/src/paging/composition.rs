@@ -3,7 +3,7 @@
 //! wires, while fresh gates and routine occurrences have one global identity.
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::Arc,
     vec,
     vec::Vec,
@@ -41,12 +41,26 @@ pub struct Source<F: Field, R: Rank> {
     inputs: BTreeMap<TypeId, Input>,
     first: usize,
     previous_end: u32,
+    sections: VecDeque<Section>,
     valid: bool,
     // Whole root operations left for the next interval. Their gates have
     // witness assignments from the provider that executed this section.
     pending: Range<usize>,
     pending_gates: Range<usize>,
     marker: PhantomData<R>,
+}
+
+struct Section {
+    interval: Interval,
+    operations: Range<usize>,
+    gates: Range<usize>,
+    body_rows: usize,
+    body_adds: usize,
+    plain_encoder: bool,
+    outputs: Range<usize>,
+    fields: Vec<u32>,
+    live: BTreeMap<u32, u32>,
+    first: usize,
 }
 
 /// End of an emitted interval in the source's root operation stream.
@@ -108,6 +122,7 @@ impl<F: Field, R: Rank> Source<F, R> {
             dr,
             inputs,
             previous_end: 0,
+            sections: VecDeque::new(),
             valid: true,
             pending: 0..0,
             pending_gates: 0..0,
@@ -122,6 +137,9 @@ impl<F: Field, R: Rank> Source<F, R> {
     pub fn finish(self) -> Result<()> {
         if !self.valid {
             return refuse("composed source contains a failed section".into());
+        }
+        if !self.sections.is_empty() {
+            return refuse("unemitted fold source sections".into());
         }
         if !self.pending.is_empty() {
             return refuse("last fold page leaves source rows without an owner".into());
@@ -144,6 +162,23 @@ impl<F: Field, R: Rank> Source<F, R> {
         replay: bool,
         pin: Option<Interval>,
     ) -> Result<(Interval, Option<Compiled<F>>)>
+    where
+        S::Last: 'static,
+    {
+        self.record(circuit, loaded)?;
+        self.emit(circuit, replay, pin)
+    }
+
+    /// Append a logical operation to the fold. All operations share the same
+    /// driver and canonical stage cells. Recording chooses no page ends.
+    ///
+    /// # Errors
+    /// Rejects undeclared reads and differences from the logical operation.
+    pub fn record<S: Pageable<F, R>>(
+        &mut self,
+        circuit: &MultiStage<F, R, S>,
+        loaded: &[StageId],
+    ) -> Result<()>
     where
         S::Last: 'static,
     {
@@ -192,7 +227,7 @@ impl<F: Field, R: Rank> Source<F, R> {
         let mut fields = Vec::new();
         output.write(&mut self.dr, &mut fields)?;
         let source = &self.dr.recording;
-        let page = Recording::encoded(&**circuit)?;
+        let page = Recording::encoded(circuit)?;
         let first = S::Last::skip_gates() + S::Last::num_gates();
         let rename = |w: u32| -> Result<u32> {
             if w == ONE {
@@ -247,6 +282,59 @@ impl<F: Field, R: Rank> Source<F, R> {
             })?,
             terminal: terminal.role,
         };
+        self.sections.push_back(Section {
+            interval,
+            operations: op_start..op_end,
+            gates: start..start + body_gates,
+            body_rows,
+            body_adds,
+            plain_encoder: source.raw.len() == row_start + body_rows
+                && source.num_gates == start + body_gates,
+            outputs: output_start..source.raw_outputs.len(),
+            fields: fields.iter().map(|f| *f.wire()).collect(),
+            live,
+            first,
+        });
+        self.valid = true;
+        Ok(())
+    }
+
+    /// Emit the next physical interval from an already recorded fold.
+    ///
+    /// # Errors
+    /// Rejects invalid cuts, unavailable inputs and a physical relation
+    /// whose constraints or public outputs differ from the source.
+    pub fn emit<S: Pageable<F, R>>(
+        &mut self,
+        circuit: &Arc<MultiStage<F, R, S>>,
+        replay: bool,
+        pin: Option<Interval>,
+    ) -> Result<(Interval, Option<Compiled<F>>)>
+    where
+        S::Last: 'static,
+    {
+        if !core::mem::replace(&mut self.valid, false) {
+            return refuse("cannot emit a failed fold recording".into());
+        }
+        let Section {
+            interval,
+            operations,
+            gates,
+            body_rows,
+            body_adds,
+            plain_encoder,
+            outputs,
+            fields,
+            live,
+            first,
+        } = self
+            .sections
+            .pop_front()
+            .ok_or_else(|| Error::Initialization("no recorded fold section".into()))?;
+        let source = &self.dr.recording;
+        let (op_start, op_end) = (operations.start, operations.end);
+        let start = gates.start;
+        let body_gates = gates.len();
         let selected = pin.unwrap_or(interval);
         if selected.terminal != interval.terminal
             || selected.end > interval.end
@@ -263,10 +351,7 @@ impl<F: Field, R: Rank> Source<F, R> {
         let split = if deferred == 0 {
             op_end
         } else {
-            if !replay
-                || source.raw.len() != row_start + body_rows
-                || source.num_gates != start + body_gates
-            {
+            if !replay || !plain_encoder {
                 return refuse(
                     "cut crosses the source port encoder or a custom paged block".into(),
                 );
@@ -303,7 +388,7 @@ impl<F: Field, R: Rank> Source<F, R> {
                     .chain(&source.operations[op_start..split]),
                 names,
                 first,
-                &source.raw_outputs[output_start..],
+                &source.raw_outputs[outputs],
             )?;
             let compiled = Compiled {
                 program: Arc::new(program),
@@ -318,7 +403,7 @@ impl<F: Field, R: Rank> Source<F, R> {
                 source,
                 &source.atoms
                     [self.first + self.previous_end as usize..self.first + selected.end as usize],
-                &fields.iter().map(|f| *f.wire()).collect::<Vec<_>>(),
+                &fields,
                 &page,
                 first,
                 &live,

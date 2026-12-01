@@ -225,6 +225,7 @@ pub mod circuits {
 }
 
 pub mod claims;
+mod fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -1013,6 +1014,9 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE
             })
             .collect(),
     );
+    let mut relation = paging::Fold::new(&mut pages);
+    fold::synthesize::<C, R, HEADER_SIZE>(&mut relation, params, log2_circuits)?;
+    registry = relation.register(registry)?;
     for id in InternalCircuitIndex::all::<C::Profile>() {
         use InternalCircuitIndex::*;
         registry = match id {
@@ -1140,133 +1144,14 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE
                 C::Profile,
             > as StageExt<C::CircuitField, R>>::final_mask(
             )?),
-            BindEndoscalarCircuit => {
-                use crate::internal::{deadlines::stage, transcript};
-                let circuit = circuits::bind_endoscalar::Circuit::<C, R>::new();
-                ragu_circuits::paging::check_deadlines(
-                    &circuit,
-                    &[
-                        stage::<
-                            _,
-                            R,
-                            stages::points::BindingStage<C::NestedCurve, C::Profile>,
-                            transcript::W,
-                        >("native.points_binding")?,
-                        stage::<
-                            _,
-                            R,
-                            stages::points::PreambleStage<C::NestedCurve, C::Profile>,
-                            transcript::W,
-                        >("native.points_preamble")?,
-                        stage::<
-                            _,
-                            R,
-                            stages::points::RegistryWxStage<C::NestedCurve, C::Profile>,
-                            transcript::Y,
-                        >("native.points_registry_wx")?,
-                        stage::<
-                            _,
-                            R,
-                            stages::points::AbStage<C::NestedCurve, C::Profile>,
-                            transcript::X,
-                        >("native.points_ab")?,
-                        stage::<
-                            _,
-                            R,
-                            stages::points::FStage<C::NestedCurve, C::Profile>,
-                            transcript::U,
-                        >("native.points_f")?,
-                    ],
-                )?;
-                pages.circuit(registry, circuit)?
-            }
-            EndoscalingStep(step) => pages.circuit(
-                registry,
-                circuits::endoscaling_step::Circuit::<C, R>::new(step as usize),
-            )?,
-            Hashes1Circuit => pages.circuit(
-                registry,
-                circuits::hashes_1::Circuit::<C, R, HEADER_SIZE, RevdotParameters<C::Profile>>::new(
-                    params,
-                    log2_circuits,
-                ),
-            )?,
-            Hashes2Circuit => pages.circuit(
-                registry,
-                circuits::hashes_2::Circuit::<C, R, HEADER_SIZE, RevdotParameters<C::Profile>>::new(
-                    params,
-                ),
-            )?,
-            CollapseCircuit => {
-                use crate::internal::{deadlines::stage, transcript};
-                let circuit = circuits::collapse::Circuit::<
-                    C,
-                    R,
-                    HEADER_SIZE,
-                    RevdotParameters<C::Profile>,
-                >::new();
-                let [left, right] =
-                    crate::internal::deadlines::child_exports::<C, R, HEADER_SIZE, _>(&circuit)?;
-                ragu_circuits::paging::check_deadlines(
-                    &circuit,
-                    &[
-                        left,
-                        right,
-                        stage::<_, R, stages::preamble::Stage<C, R, HEADER_SIZE>, transcript::Y>(
-                            "native.preamble",
-                        )?,
-                        stage::<
-                            _,
-                            R,
-                            stages::inner_error::Stage<
-                                C,
-                                R,
-                                HEADER_SIZE,
-                                RevdotParameters<C::Profile>,
-                            >,
-                            transcript::Mu,
-                        >("native.inner_error")?,
-                        stage::<
-                            _,
-                            R,
-                            stages::outer_error::Stage<
-                                C,
-                                R,
-                                HEADER_SIZE,
-                                RevdotParameters<C::Profile>,
-                            >,
-                            transcript::MuPrime,
-                        >("native.outer_error")?,
-                    ],
-                )?;
-                pages.circuit(registry, circuit)?
-            }
-            ComputeVCircuit => {
-                use crate::internal::{deadlines::stage, transcript};
-                let circuit = circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new();
-                ragu_circuits::paging::check_deadlines(
-                    &circuit,
-                    &[
-                        stage::<_, R, stages::query::Stage<C, R, HEADER_SIZE>, transcript::Alpha>(
-                            "native.query",
-                        )?,
-                        stage::<_, R, stages::eval::Stage<C, R, HEADER_SIZE>, transcript::PreBeta>(
-                            "native.eval",
-                        )?,
-                    ],
-                )?;
-                pages.circuit(registry, circuit)?
-            }
-            BindChallengesCircuit(k) => {
-                crate::with_binder!(k, C, R, HEADER_SIZE, params, |circuit| {
-                    pages.circuit(registry, circuit)?
-                })
-            }
-            BindBetaCircuit => {
-                let circuit = circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(params);
-                circuits::bind_beta::check(&circuit)?;
-                pages.circuit(registry, circuit)?
-            }
+            Hashes1Circuit
+            | Hashes2Circuit
+            | CollapseCircuit
+            | ComputeVCircuit
+            | BindChallengesCircuit(_)
+            | BindBetaCircuit
+            | BindEndoscalarCircuit
+            | EndoscalingStep(_) => continue,
         };
     }
     extension.check_registered("native", &extension_circuits, &extension_masks)?;

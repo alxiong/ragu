@@ -770,6 +770,7 @@ pub enum RxComponent {
 }
 
 pub mod claims;
+mod fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -862,28 +863,15 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank>(
             })
             .collect(),
     );
+    let mut relation = paging::Fold::new(&mut pages);
+    fold::synthesize::<C, R>(&mut relation, &roles)?;
+    registry = relation.register(registry)?;
     // Circuits first, then masks — matching RegistryBuilder::finalize()
     // concatenation order and InternalCircuitIndex::circuit_index().
     for id in InternalCircuitIndex::all::<C::Profile>() {
         use InternalCircuitIndex::*;
         registry = match id {
-            EndoscalingStep(step) => {
-                let step_circuit =
-                    self::EndoscalingStep::<C::HostCurve, R, C::Profile>::new(step as usize);
-                pages.circuit(registry, MultiStage::new(step_circuit))?
-            }
-            Collapse => {
-                let circuit =
-                    MultiStage::new(
-                        circuits::collapse::Circuit::<C::HostCurve, R, C::Profile>::new(),
-                    );
-                binding::check(&circuit, &roles)?;
-                pages.circuit(registry, circuit)?
-            }
-            ComputeV => {
-                let circuit = circuits::compute_v::Circuit::<C::HostCurve, R, C::Profile>::new();
-                pages.circuit(registry, MultiStage::new(circuit))?
-            }
+            EndoscalingStep(_) | Collapse | ComputeV => continue,
             EndoscalarStage => registry.register_mask(<endoscalar::EndoscalarStage as StageExt<
                 C::ScalarField,
                 R,

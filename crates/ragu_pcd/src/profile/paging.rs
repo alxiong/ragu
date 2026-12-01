@@ -685,6 +685,58 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
     Other(RegistryBuilder<'params, F, R>, usize),
 }
 
+/// A logical fold over one field. Each appended gadget runs on the same
+/// recorder and stage cells. Only after the complete relation has been
+/// recorded can its pages enter the proof registry.
+pub(crate) struct Fold<'a, 'params, F: Field, R: Rank> {
+    registrar: &'a mut Registrar<'params, F, R>,
+    emitters: Vec<EmitPage<'params, F, R>>,
+}
+
+type EmitPage<'params, F, R> = Box<
+    dyn FnOnce(
+            &mut Registrar<'params, F, R>,
+            RegistryBuilder<'params, F, R>,
+        ) -> Result<RegistryBuilder<'params, F, R>>
+        + 'params,
+>;
+
+impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
+    pub(crate) fn new(registrar: &'a mut Registrar<'params, F, R>) -> Self {
+        Self {
+            registrar,
+            emitters: Vec::new(),
+        }
+    }
+
+    pub(crate) fn append<S>(&mut self, gadget: MultiStage<F, R, S>) -> Result<()>
+    where
+        S: Pageable<F, R> + Pinned + 'params,
+        S::Last: 'static,
+    {
+        let which = gadget.inner().which();
+        let source = self
+            .registrar
+            .source
+            .as_mut()
+            .ok_or_else(|| Error::Initialization("fold has no stage declarations".into()))?;
+        source.record(&gadget, &(self.registrar.loaded)(which)?)?;
+        self.emitters.push(Box::new(move |registrar, registry| {
+            registrar.emit(registry, gadget)
+        }));
+        Ok(())
+    }
+
+    pub(crate) fn register(
+        self,
+        registry: RegistryBuilder<'params, F, R>,
+    ) -> Result<RegistryBuilder<'params, F, R>> {
+        self.emitters
+            .into_iter()
+            .try_fold(registry, |registry, emit| emit(self.registrar, registry))
+    }
+}
+
 /// Registers one side's internal circuits, whole or in pages.
 ///
 /// A paged circuit's last page is registered where the circuit would be;
@@ -1078,7 +1130,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     }
 
     /// Cuts `circuits` ahead of their registration, at once, and keeps
-    /// their pages for [`circuit`](Self::circuit) to register. It is for
+    /// their pages for [`emit`](Self::emit) to register. It is for
     /// circuits that are many of a kind, as a walk's steps are, and does
     /// nothing for a circuit its profile does not page. A circuit that
     /// does not cut is refused where it is registered.
@@ -1104,7 +1156,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     ///
     /// Fails if the circuit does not cut into the pages its profile
     /// declares, or if a page cannot be registered.
-    pub fn circuit<S>(
+    fn emit<S>(
         &mut self,
         registry: RegistryBuilder<'params, F, R>,
         circuit: MultiStage<F, R, S>,
@@ -1116,18 +1168,16 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     {
         let which = circuit.inner().which();
         let circuit = alloc::sync::Arc::new(circuit);
-        let compiled = if let Some(source) = &mut self.source {
-            let pin = self
-                .recipe
-                .page(self.plans.intervals.len(), which.target())?;
-            let (interval, compiled) =
-                source.section(&circuit, &(self.loaded)(which)?, !S::PAGED, pin)?;
-            self.plans.intervals.push(interval);
-            self.registered.push(which);
-            compiled
-        } else {
-            None
-        };
+        let source = self
+            .source
+            .as_mut()
+            .ok_or_else(|| Error::Initialization("cannot emit an unrecorded fold".into()))?;
+        let pin = self
+            .recipe
+            .page(self.plans.intervals.len(), which.target())?;
+        let (interval, compiled) = source.emit(&circuit, !S::PAGED, pin)?;
+        self.plans.intervals.push(interval);
+        self.registered.push(which);
         let target = which.target();
         let schema = if target == Target::Unit {
             &[][..]
@@ -1163,7 +1213,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         if const { S::PAGED } {
             self.paged(registry, circuit)
         } else {
-            registry.register_internal_circuit(circuit)
+            refuse(which, "fold page has no checked replay program".into())
         }
     }
 
@@ -1370,7 +1420,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
     /// Traces internal circuit `circuit` and assembles its polynomial: the
     /// circuit's own, or its last page's in its place and the other pages'
     /// at their extension circuits. `witness` is asked for once, or twice
-    /// for a circuit in pages. As in [`Registrar::circuit`], the paged
+    /// for a circuit in pages. As in [`Registrar::emit`], the paged
     /// branch is compiled only for a circuit its profile pages.
     ///
     /// # Errors

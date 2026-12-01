@@ -30,3 +30,7 @@ Rank 14, 19 header fields and three application steps. The starting point on `fu
 Standard registers nine native and eleven nested walk circuits. Aggregator registers 37 and 40. The native β check occupies a full slot even after its arithmetic shrinks. Both profiles have four challenge binder slots. At widths 4 and 50 the pinned layouts have the same Fuse totals as the width-19 comparison.
 
 Moving from eight to nine endoscalings per full Standard walk page in isolation exceeded the 4,095-gate budget at that candidate's recursive dimensions. The first native page needed 4,125 gates and the first nested page needed 4,146. Eliminating a circuit can shorten the opposite walk because both children contribute a trace commitment. Recompute both walks after changing a cut.
+
+### 1. Record the full relation before emitting pages
+
+The native and nested source entry points are [native/fold.rs](crates/ragu_pcd/src/internal/native/fold.rs) and [nested/fold.rs](crates/ragu_pcd/src/internal/nested/fold.rs). Each records the complete relation on one driver before page emission starts. Registration consumes checked replay programs. The constituent gadgets still supply the witness and the first cut still has one public target per provider. This refactor preserves the baseline layout.
