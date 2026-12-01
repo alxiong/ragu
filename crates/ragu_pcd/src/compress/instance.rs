@@ -454,31 +454,21 @@ impl<C: ProfiledCycle> Instance<C> {
         &self,
         challenges: &nested::Challenges<C::CircuitField>,
     ) -> Result<nested_unified::Instance<C::HostCurve>> {
-        use native::{RxComponent::*, RxIndex::*};
         Ok(nested_unified::Instance {
             c: self.nested_c,
             v: self.nested_v,
             x: nested_challenge::<C>(*challenges.x)?,
             y: nested_challenge::<C>(*challenges.y)?,
             u: nested_challenge::<C>(*challenges.u)?,
-            exported: [
-                self.native_commitment(Rx(Preamble)),
-                self.native_commitment(Rx(InnerError)),
-                self.native_commitment(Rx(OuterError)),
-                self.native_commitment(Rx(Query)),
-                self.native_commitment(Rx(Eval)),
-                self.native_commitment(AbA),
-                self.native_commitment(AbB),
-                self.native_registry_xy,
-                self.native_p,
-                self.native_commitment(Rx(PointsBinding)),
-                self.native_commitment(Rx(PointsPreamble)),
-                self.native_commitment(Rx(PointsRegistryWx)),
-                self.native_commitment(Rx(PointsAb)),
-                self.native_commitment(Rx(PointsF)),
-                self.online_commitments[0],
-                self.online_commitments[1],
-            ],
+            exported: nested_unified::Export::ALL.map(|role| {
+                use nested_unified::Commitment::*;
+                match role.commitment() {
+                    Listed(component) => self.native_commitment(component),
+                    RegistryXY => self.native_registry_xy,
+                    P => self.native_p,
+                    Online(i) => self.online_commitments[i],
+                }
+            }),
             coverage: Default::default(),
         })
     }

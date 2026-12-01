@@ -378,25 +378,18 @@ impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> ChildOutput<'dr, D
             x: self.nested.x.clone(),
             y: self.nested.y.clone(),
             u: self.nested.u.clone(),
-            exported: FixedVec::new(alloc::vec![
-                self.stashed_preamble.clone(),
-                self.stashed_inner_error.clone(),
-                self.stashed_outer_error.clone(),
-                self.stashed_query.clone(),
-                self.stashed_eval.clone(),
-                self.stashed_ab_a.clone(),
-                self.stashed_ab_b.clone(),
-                self.stashed_registry_xy.clone(),
-                self.stashed_p.clone(),
-                self.stashed_points_binding.clone(),
-                self.stashed_points_preamble.clone(),
-                self.stashed_points_registry_wx.clone(),
-                self.stashed_points_ab.clone(),
-                self.stashed_points_f.clone(),
-                self.stashed_online_commitments[0].clone(),
-                self.stashed_online_commitments[1].clone(),
-            ])
-            .expect("NUM_EXPORTED commitments"),
+            exported: FixedVec::from_fn(|i| {
+                use unified::Commitment::*;
+                use native::RxComponent;
+                match unified::Export::ALL[i].commitment() {
+                    Listed(RxComponent::Rx(index)) => self[index].clone(),
+                    Listed(RxComponent::AbA) => self.stashed_ab_a.clone(),
+                    Listed(RxComponent::AbB) => self.stashed_ab_b.clone(),
+                    RegistryXY => self.stashed_registry_xy.clone(),
+                    P => self.stashed_p.clone(),
+                    Online(slot) => self.stashed_online_commitments[slot].clone(),
+                }
+            }),
         }
     }
 }

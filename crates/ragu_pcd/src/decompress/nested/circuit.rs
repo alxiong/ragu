@@ -344,27 +344,15 @@ where
     output.c.enforce_equal(dr, &run.scalar(nested_scalars::C))?;
     output.v.enforce_equal(dr, &run.scalar(nested_scalars::V))?;
     let listed = native_components::<Standard>().count();
-    let exported: [usize; nested_unified::NUM_EXPORTED] = {
-        use native::{RxComponent::*, RxIndex::*};
-        [
-            native_position::<Standard>(Rx(Preamble)),
-            native_position::<Standard>(Rx(InnerError)),
-            native_position::<Standard>(Rx(OuterError)),
-            native_position::<Standard>(Rx(Query)),
-            native_position::<Standard>(Rx(Eval)),
-            native_position::<Standard>(AbA),
-            native_position::<Standard>(AbB),
-            listed,
-            listed + 1,
-            native_position::<Standard>(Rx(PointsBinding)),
-            native_position::<Standard>(Rx(PointsPreamble)),
-            native_position::<Standard>(Rx(PointsRegistryWx)),
-            native_position::<Standard>(Rx(PointsAb)),
-            native_position::<Standard>(Rx(PointsF)),
-            listed + 2,
-            listed + 3,
-        ]
-    };
+    let exported = nested_unified::Export::ALL.map(|role| {
+        use nested_unified::Commitment::*;
+        match role.commitment() {
+            Listed(component) => native_position::<Standard>(component),
+            RegistryXY => listed,
+            P => listed + 1,
+            Online(slot) => listed + 2 + slot,
+        }
+    });
     for (position, theirs) in exported.iter().zip(output.exported.iter()) {
         run.commitment(*position).enforce_equal(dr, theirs)?;
     }

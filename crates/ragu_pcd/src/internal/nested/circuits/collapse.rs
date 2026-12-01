@@ -259,24 +259,27 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
             .interstitials
             .last()
             .expect("every walk has at least one interstitial");
-        let held = [
-            &stages.s_prime.native_preamble,
-            &stages.inner_error.native_inner_error,
-            &stages.outer_error.native_outer_error,
-            &stages.query.native_query,
-            &stages.eval.native_eval,
-            &stages.ab.a,
-            &stages.ab.b,
-            &stages.query.registry_xy,
-            last_interstitial,
-            &stages.preamble.native_points_binding,
-            &stages.preamble.native_points_preamble,
-            &stages.s_prime.native_points_registry_wx,
-            &stages.ab.native_points_ab,
-            &stages.f.native_points_f,
-            &stages.preamble.online_commitments[0],
-            &stages.preamble.online_commitments[1],
-        ];
+        let held = super::super::unified::Export::ALL.map(|role| {
+            use super::super::unified::Export::*;
+            match role {
+                Preamble => &stages.s_prime.native_preamble,
+                InnerError => &stages.inner_error.native_inner_error,
+                OuterError => &stages.outer_error.native_outer_error,
+                Query => &stages.query.native_query,
+                Eval => &stages.eval.native_eval,
+                A => &stages.ab.a,
+                B => &stages.ab.b,
+                RegistryXY => &stages.query.registry_xy,
+                P => last_interstitial,
+                PointsBinding => &stages.preamble.native_points_binding,
+                PointsPreamble => &stages.preamble.native_points_preamble,
+                PointsRegistryWx => &stages.s_prime.native_points_registry_wx,
+                PointsAb => &stages.ab.native_points_ab,
+                PointsF => &stages.f.native_points_f,
+                Online0 => &stages.preamble.online_commitments[0],
+                Online1 => &stages.preamble.online_commitments[1],
+            }
+        });
         // The bridge-hash stage holds the step's own last online commitment,
         // the one the preamble holds and w absorbed.
         stages.bridge_hash.o1.enforce_equal(

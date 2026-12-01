@@ -63,6 +63,81 @@ const _: () = assert!(
     "the exported commitment lists spell out two online slots"
 );
 
+/// A commitment in the ordered nested public instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Export {
+    Preamble,
+    InnerError,
+    OuterError,
+    Query,
+    Eval,
+    A,
+    B,
+    RegistryXY,
+    P,
+    PointsBinding,
+    PointsPreamble,
+    PointsRegistryWx,
+    PointsAb,
+    PointsF,
+    Online0,
+    Online1,
+}
+
+/// Source of a native polynomial commitment used by the parent and root.
+#[derive(Clone, Copy)]
+pub(crate) enum Commitment {
+    Listed(crate::internal::native::RxComponent),
+    RegistryXY,
+    P,
+    Online(usize),
+}
+
+impl Export {
+    /// The export schema in public wire order, shared by both proof paths.
+    pub(crate) const ALL: [Self; NUM_EXPORTED] = [
+        Self::Preamble,
+        Self::InnerError,
+        Self::OuterError,
+        Self::Query,
+        Self::Eval,
+        Self::A,
+        Self::B,
+        Self::RegistryXY,
+        Self::P,
+        Self::PointsBinding,
+        Self::PointsPreamble,
+        Self::PointsRegistryWx,
+        Self::PointsAb,
+        Self::PointsF,
+        Self::Online0,
+        Self::Online1,
+    ];
+
+    pub(crate) fn commitment(self) -> Commitment {
+        use crate::internal::native::{RxComponent::*, RxIndex::*};
+        use Commitment::Listed;
+        match self {
+            Self::Preamble => Listed(Rx(Preamble)),
+            Self::InnerError => Listed(Rx(InnerError)),
+            Self::OuterError => Listed(Rx(OuterError)),
+            Self::Query => Listed(Rx(Query)),
+            Self::Eval => Listed(Rx(Eval)),
+            Self::A => Listed(AbA),
+            Self::B => Listed(AbB),
+            Self::RegistryXY => Commitment::RegistryXY,
+            Self::P => Commitment::P,
+            Self::PointsBinding => Listed(Rx(PointsBinding)),
+            Self::PointsPreamble => Listed(Rx(PointsPreamble)),
+            Self::PointsRegistryWx => Listed(Rx(PointsRegistryWx)),
+            Self::PointsAb => Listed(Rx(PointsAb)),
+            Self::PointsF => Listed(Rx(PointsF)),
+            Self::Online0 => Commitment::Online(0),
+            Self::Online1 => Commitment::Online(1),
+        }
+    }
+}
+
 /// Length type for the exported commitments.
 pub type ExportedLen = ConstLen<NUM_EXPORTED>;
 

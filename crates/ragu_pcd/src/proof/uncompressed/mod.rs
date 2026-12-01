@@ -623,24 +623,15 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
             x: nested::challenge::<C>(self.x)?,
             y: nested::challenge::<C>(self.y)?,
             u: nested::challenge::<C>(self.u)?,
-            exported: [
-                self.native_rx_commitment(RxIndex::Preamble),
-                self.native_rx_commitment(RxIndex::InnerError),
-                self.native_rx_commitment(RxIndex::OuterError),
-                self.native_rx_commitment(RxIndex::Query),
-                self.native_rx_commitment(RxIndex::Eval),
-                self.native_commitment(RxComponent::AbA),
-                self.native_commitment(RxComponent::AbB),
-                self.native_registry_xy_commitment(),
-                self.native_p_commitment(),
-                self.native_rx_commitment(RxIndex::PointsBinding),
-                self.native_rx_commitment(RxIndex::PointsPreamble),
-                self.native_rx_commitment(RxIndex::PointsRegistryWx),
-                self.native_rx_commitment(RxIndex::PointsAb),
-                self.native_rx_commitment(RxIndex::PointsF),
-                self.online_commitments[0].0,
-                self.online_commitments[1].0,
-            ],
+            exported: nested::unified::Export::ALL.map(|role| {
+                use nested::unified::Commitment::*;
+                match role.commitment() {
+                    Listed(component) => self.native_commitment(component),
+                    RegistryXY => self.native_registry_xy_commitment(),
+                    P => self.native_p_commitment(),
+                    Online(i) => self.online_commitments[i].0,
+                }
+            }),
             coverage: Default::default(),
         })
     }
