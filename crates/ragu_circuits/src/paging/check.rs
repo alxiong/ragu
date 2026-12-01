@@ -754,12 +754,50 @@ pub fn check_stage_bindings<F: Field, R: Rank, S: crate::staging::MultiStageCirc
         ));
     }
     let mut required = BTreeMap::new();
-    let ranges = S::Last::gate_ranges();
-    let counts = S::Last::value_counts();
+    let stage = stage_symbols::<F, R, S::Last>();
     for &(field, slot) in pairs {
         let Some(&encoded) = recording.raw_outputs.get(field) else {
             return refuse(format!("unknown public coordinate {field}"));
         };
+        let mut difference = Form::from_original(&recording.expand(vec![(encoded, F::ONE)]));
+        difference.add(stage(slot)?, -F::ONE);
+        if !difference.0.is_empty() {
+            required.insert(difference.definition_key(), (field, slot));
+        }
+    }
+    check_equalities(&recording, required)
+}
+
+/// Check a binding between coordinates of two committed inputs. Slot indices
+/// use the stage gadget traversal, including all skipped ancestors.
+///
+/// # Errors
+/// Rejects padding, aliases of the same slot and missing equality rows.
+pub fn check_stage_copies<F: Field, R: Rank, S: crate::staging::MultiStageCircuit<F, R>>(
+    circuit: &crate::staging::MultiStage<F, R, S>,
+    pairs: &[(usize, usize)],
+) -> Result<()> {
+    let recording = Recording::raw_of(circuit)?;
+    let stage = stage_symbols::<F, R, S::Last>();
+    let mut required = BTreeMap::new();
+    for &(source, copy) in pairs {
+        if source == copy {
+            return refuse(format!(
+                "both sides of a child binding name stage slot {source}"
+            ));
+        }
+        let mut difference = Form::<F>::default();
+        difference.add(stage(source)?, F::ONE);
+        difference.add(stage(copy)?, -F::ONE);
+        required.insert(difference.definition_key(), (source, copy));
+    }
+    check_equalities(&recording, required)
+}
+
+fn stage_symbols<F: Field, R: Rank, S: Stage<F, R>>() -> impl Fn(usize) -> Result<Symbol> {
+    let ranges = S::gate_ranges();
+    let counts = S::value_counts();
+    move |slot| {
         let gate = 1 + slot / 2;
         if !ranges
             .iter()
@@ -768,13 +806,14 @@ pub fn check_stage_bindings<F: Field, R: Rank, S: crate::staging::MultiStageCirc
         {
             return refuse(format!("unreserved stage slot {slot}"));
         }
-        let kind = if slot.is_multiple_of(2) { 0 } else { 3 };
-        let mut difference = Form::from_original(&recording.expand(vec![(encoded, F::ONE)]));
-        difference.add(Symbol::wire(gate, kind)?, -F::ONE);
-        if !difference.0.is_empty() {
-            required.insert(difference.definition_key(), (field, slot));
-        }
+        Symbol::wire(gate, if slot.is_multiple_of(2) { 0 } else { 3 })
     }
+}
+
+fn check_equalities<F: Field>(
+    recording: &Recording<F>,
+    mut required: BTreeMap<Key, (usize, usize)>,
+) -> Result<()> {
     for (_, terms) in &recording.raw {
         if required.is_empty() {
             break;
@@ -786,7 +825,7 @@ pub fn check_stage_bindings<F: Field, R: Rank, S: crate::staging::MultiStageCirc
     }
     if let Some((field, slot)) = required.values().next() {
         return refuse(format!(
-            "public coordinate {field} lacks its equality to stage slot {slot}"
+            "coordinate {field} lacks its equality to stage slot {slot}"
         ));
     }
     Ok(())

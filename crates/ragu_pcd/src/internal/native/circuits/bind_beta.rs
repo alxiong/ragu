@@ -79,6 +79,80 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>
     }
 }
 
+/// Check both child instances against the point at the corresponding
+/// polynomial position in the nested batch. The left and right stage
+/// reservations are distinct even when both proofs carry identical values.
+pub(crate) fn check<C: ProfiledCycle, R: Rank, const H: usize>(
+    circuit: &MultiStage<C::CircuitField, R, Circuit<'_, C, R, H>>,
+) -> Result<()> {
+    use alloc::vec::Vec;
+
+    use nested::RxIndex;
+    use ragu_circuits::staging::{stage_wire_indices, wires_of};
+
+    use super::super::stages::points::{self, input_source};
+    use crate::internal::Side;
+
+    let exports = stage_wire_indices::<_, R, native_preamble::Stage<C, R, H>>(|pre| {
+        let mut wires = Vec::new();
+        for child in [pre.left, pre.right] {
+            let u = child.unified;
+            for point in [
+                &u.bridge_preamble_commitment,
+                &u.bridge_hash_commitment,
+                &u.bridge_s_prime_commitment,
+                &u.bridge_inner_error_commitment,
+                &u.bridge_outer_error_commitment,
+                &u.bridge_ab_commitment,
+                &u.bridge_query_commitment,
+                &u.bridge_f_commitment,
+                &u.bridge_eval_commitment,
+                &u.nested_challenges_commitment,
+                &u.nested_a_commitment,
+                &u.nested_b_commitment,
+                &u.nested_registry_xy_commitment,
+                &u.nested_p_commitment,
+            ] {
+                wires.extend(wires_of(point)?);
+            }
+        }
+        Ok(wires)
+    })?;
+    let walked = stage_wire_indices::<_, R, BindingStage<C::NestedCurve, C::Profile>>(|bank| {
+        let mut wires = Vec::new();
+        let rxs = RxIndex::num::<C::Profile>();
+        for side in [Side::Left, Side::Right] {
+            let offset = match side {
+                Side::Left => 0,
+                Side::Right => points::num_child_points::<C::Profile>(),
+            };
+            for pos in RxIndex::BRIDGES
+                .into_iter()
+                .chain([RxIndex::ChallengeStage])
+                .map(|id| id.position::<C::Profile>())
+                .chain(rxs..rxs + 4)
+            {
+                let point = bank
+                    .input(input_source::<C::Profile>(offset + pos))
+                    .ok_or_else(|| {
+                        ragu_core::Error::Initialization("child export absent from the walk".into())
+                    })?;
+                wires.extend(wires_of(point)?);
+            }
+        }
+        Ok(wires)
+    })?;
+    if exports.len() != walked.len() {
+        return Err(ragu_core::Error::Initialization(
+            "child export representation differs from the walk".into(),
+        ));
+    }
+    ragu_circuits::paging::check_stage_copies(
+        circuit,
+        &exports.into_iter().zip(walked).collect::<Vec<_>>(),
+    )
+}
+
 /// Witness for the beta binding circuit.
 pub struct Witness<'a, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> {
     /// The unified instance, for the instance and accumulated coverage.

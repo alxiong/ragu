@@ -564,6 +564,26 @@ pub struct Binding<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
     pub right: ChildBinding<'dr, D, C, P>,
 }
 
+impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> Binding<'dr, D, C, P> {
+    /// Select a child commitment using the same location as the walk.
+    pub(crate) fn input(&self, source: InputSource) -> Option<&Point<'dr, D, C>> {
+        let child = |side| match side {
+            Side::Left => &self.left,
+            Side::Right => &self.right,
+        };
+        Some(match source {
+            InputSource::Bridge(side, i) => &child(side).bridges[i],
+            InputSource::Challenges(side) => &child(side).challenges,
+            InputSource::P(side) => &child(side).p,
+            InputSource::ChildA(side) => &child(side).a,
+            InputSource::ChildB(side) => &child(side).b,
+            InputSource::ChildRegistryXy(side) => &child(side).registry_xy,
+            InputSource::Extension(side, j) => &child(side).extension[j],
+            _ => return None,
+        })
+    }
+}
+
 /// Output gadget of [`PreambleStage`].
 #[derive(Gadget, Consistent)]
 pub struct Preamble<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
@@ -654,18 +674,8 @@ impl<'a, 'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> WalkInputs<'a,
 
     /// The walk's `i`-th input.
     pub fn input(&self, i: usize) -> &'a Point<'dr, D, C> {
-        let child = |side| match side {
-            Side::Left => &self.binding.left,
-            Side::Right => &self.binding.right,
-        };
-        match input_source::<P>(i) {
-            InputSource::Bridge(side, i) => &child(side).bridges[i],
-            InputSource::Challenges(side) => &child(side).challenges,
-            InputSource::P(side) => &child(side).p,
-            InputSource::ChildA(side) => &child(side).a,
-            InputSource::ChildB(side) => &child(side).b,
-            InputSource::ChildRegistryXy(side) => &child(side).registry_xy,
-            InputSource::Extension(side, j) => &child(side).extension[j],
+        let source = input_source::<P>(i);
+        match source {
             InputSource::Children(k) => &self.preamble.points[k],
             InputSource::RegistryWx(0) => &self.registry_wx.registry_wx0,
             InputSource::RegistryWx(_) => &self.registry_wx.registry_wx1,
@@ -683,6 +693,7 @@ impl<'a, 'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> WalkInputs<'a,
                 Phase::BeforeX => &self.ab.online_points[j],
                 Phase::BeforeAlpha => &self.f.online_points[j],
             },
+            bound => self.binding.input(bound).expect("child binding input"),
         }
     }
 }

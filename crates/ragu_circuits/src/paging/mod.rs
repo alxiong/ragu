@@ -244,7 +244,9 @@ mod tests;
 pub use self::pager::reads;
 use self::replay::Program;
 pub use self::{
-    check::{Deadline, check_deadlines, check_public_fields, check_stage_bindings},
+    check::{
+        Deadline, check_deadlines, check_public_fields, check_stage_bindings, check_stage_copies,
+    },
     page::{LastPagedCircuit, PagedCircuit},
     pager::size,
 };

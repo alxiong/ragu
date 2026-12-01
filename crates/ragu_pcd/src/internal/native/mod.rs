@@ -1257,10 +1257,11 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
                     pages.circuit(registry, circuit)?
                 })
             }
-            BindBetaCircuit => pages.circuit(
-                registry,
-                circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(params),
-            )?,
+            BindBetaCircuit => {
+                let circuit = circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(params);
+                circuits::bind_beta::check(&circuit)?;
+                pages.circuit(registry, circuit)?
+            }
         };
     }
     extension.check_registered("native", &extension_circuits, &extension_masks)?;
