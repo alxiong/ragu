@@ -1204,9 +1204,13 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
                     HEADER_SIZE,
                     RevdotParameters<C::Profile>,
                 >::new();
+                let [left, right] =
+                    crate::internal::deadlines::child_exports::<C, R, HEADER_SIZE, _>(&circuit)?;
                 ragu_circuits::paging::check_deadlines(
                     &circuit,
                     &[
+                        left,
+                        right,
                         stage::<_, R, stages::preamble::Stage<C, R, HEADER_SIZE>, transcript::Y>(
                             "native.preamble",
                         )?,

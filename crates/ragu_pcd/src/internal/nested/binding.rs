@@ -167,6 +167,7 @@ fn check_availability(links: &[(Export, RxIndex)]) -> Result<()> {
 pub(super) fn check<C: Affine, R: Rank, P: Profile>(
     circuit: &MultiStage<C::Base, R, collapse::Circuit<C, R, P>>,
 ) -> Result<()> {
+    ragu_circuits::paging::check_guarded_claim(circuit, "c")?;
     let mut pairs = Vec::new();
     let mut links = Vec::new();
     for (index, role) in Export::ALL.into_iter().enumerate() {

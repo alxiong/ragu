@@ -643,10 +643,47 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
     physical_first: usize,
     origins: &BTreeMap<u32, u32>,
 ) -> Result<()> {
+    interval::<F, R, _, _>(
+        logical,
+        physical,
+        logical_first,
+        physical_first,
+        origins,
+        &[],
+        0..0,
+    )
+}
+
+/// The independent reference row sequence for a cut through a section. Only
+/// root rows can move. Calls retain their full bodies and interfaces.
+pub(super) fn interval<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
+    logical: &A,
+    physical: &B,
+    logical_first: usize,
+    physical_first: usize,
+    origins: &BTreeMap<u32, u32>,
+    prefix: &[Vec<(u32, F)>],
+    deferred: Range<usize>,
+) -> Result<()> {
     let source = Recording::whole_of(logical)?;
     let emitted = Recording::whole_of(physical)?;
+    if deferred.end > source.constraints.len() {
+        return refuse("cut beyond source rows".into());
+    }
+    let expected = prefix
+        .iter()
+        .chain(
+            source.constraints[..deferred.start]
+                .iter()
+                .map(|(_, row)| row),
+        )
+        .chain(
+            source.constraints[deferred.end..]
+                .iter()
+                .map(|(_, row)| row),
+        );
     if source.num_gates.checked_sub(logical_first) != emitted.num_gates.checked_sub(physical_first)
-        || source.constraints.len() != emitted.constraints.len()
+        || expected.clone().count() != emitted.constraints.len()
         || emitted.num_gates > R::blind_gate()
         || emitted.constraints.len() >= R::num_coeffs()
     {
@@ -666,7 +703,7 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
             .map(Symbol::original)
             .ok_or_else(|| Error::Initialization("page uses an unbound stage slot".into()))
     };
-    for ((_, a), (_, b)) in source.constraints.iter().zip(&emitted.constraints) {
+    for (a, (_, b)) in expected.zip(&emitted.constraints) {
         if Form::from_original(a).key() != Form::from_page(b, symbol)?.key() {
             return refuse("relocation changes an emitted row or public field".into());
         }
@@ -728,6 +765,43 @@ pub fn check_deadlines<F: Field, R: Rank, S: crate::staging::MultiStageCircuit<F
     }
     if !recording.deadlines.is_empty() {
         return refuse("deadline without a verified stage home".into());
+    }
+    Ok(())
+}
+
+/// Check the emitted gate enforcing the public fold claim outside bootstrap.
+/// The registered gate must multiply the complement of the declared base-case
+/// guard by the difference of the public coordinate and computed claim.
+///
+/// # Errors
+/// Rejects a missing guard, a different public field or an incomplete gate law.
+pub fn check_guarded_claim<F: Field, C: Circuit<F>>(circuit: &C, name: &str) -> Result<()> {
+    let recording = Recording::encoded(circuit)?;
+    let [(gate, start, [base, claim, computed])] = recording.guarded.as_slice() else {
+        return refuse("expected exactly one guarded fold claim".into());
+    };
+    if !recording
+        .fields
+        .iter()
+        .any(|(field, owner, wires)| *field == name && *owner && wires == &[*claim])
+    {
+        return refuse("guarded fold claim differs from the public output".into());
+    }
+    let a = 4 * *gate as u32;
+    let expected = [
+        vec![(a, F::ONE), (super::ONE, -F::ONE), (*base, F::ONE)],
+        vec![(a + 1, F::ONE), (*claim, -F::ONE), (*computed, F::ONE)],
+        vec![(a + 2, F::ONE)],
+    ];
+    let rows = recording
+        .raw
+        .get(*start..start + 3)
+        .ok_or_else(|| Error::Initialization("missing guarded fold claim rows".into()))?;
+    for ((_, row), terms) in rows.iter().zip(expected) {
+        let key = |terms| Form::from_original(&recording.expand(terms)).definition_key();
+        if key(row.clone()) != key(terms) {
+            return refuse("incorrect bootstrap guard or fold claim equality".into());
+        }
     }
     Ok(())
 }

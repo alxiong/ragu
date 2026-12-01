@@ -199,6 +199,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
             inner_error.enforced(dr, witness.as_ref().map(|w| w.inner_error_witness))?;
 
         use crate::internal::{deadlines::before, transcript};
+        before::<transcript::W>().bind(dr, |b| {
+            b.value("child.left", &preamble.left)?;
+            b.value("child.right", &preamble.right)
+        })?;
         before::<transcript::Y>().bind(dr, |b| b.value("native.preamble", &preamble))?;
         before::<transcript::Mu>().bind(dr, |b| b.value("native.inner_error", &inner_error))?;
         before::<transcript::MuPrime>()
@@ -388,9 +392,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
             // inputs. There the prover may witness any c, which is what lets it
             // fuse two synthesized proofs that do not verify; the resulting
             // proof attests nothing in return.
-            is_base_case.not(dr).conditional_enforce_equal(
+            crate::internal::deadlines::enforce_fold_claim(
                 dr,
                 allocator,
+                &is_base_case,
                 &witnessed_c,
                 &computed_c,
             )?;

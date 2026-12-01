@@ -273,6 +273,16 @@ pub trait Driver<'dr>: DriverTypes<ImplWire = Self::Wire, ImplField = Self::F> +
     /// Ordinary synthesis does not emit a constraint for this annotation.
     fn bind_before(&mut self, _name: &'static str, _round: usize, _wire: &Self::Wire) {}
 
+    /// Observe the operands of an upcoming guarded equality for translation
+    /// validation. The circuit still emits the multiplication gate and rows.
+    fn guarded_equality(
+        &mut self,
+        _excluded: &Self::Wire,
+        _public: &Self::Wire,
+        _computed: &Self::Wire,
+    ) {
+    }
+
     /// Returns a virtual wire that has a fixed constant value.
     fn constant(&mut self, value: Coeff<Self::F>) -> Self::Wire {
         self.add(|lc| lc.add_term(&Self::ONE, value))

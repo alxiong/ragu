@@ -39,6 +39,10 @@ pub struct Source<F: Field, R: Rank> {
     dr: Prober<F>,
     inputs: BTreeMap<TypeId, Input>,
     first: usize,
+    previous_end: u32,
+    // Source row occurrences after the preceding cut. Terms use global
+    // committed input identities, including their coefficients.
+    pending: Vec<Vec<(u32, F)>>,
     marker: PhantomData<R>,
 }
 
@@ -100,8 +104,21 @@ impl<F: Field, R: Rank> Source<F, R> {
             first: dr.recording.num_gates,
             dr,
             inputs,
+            previous_end: 0,
+            pending: Vec::new(),
             marker: PhantomData,
         })
+    }
+
+    /// Close the source after its last page.
+    ///
+    /// # Errors
+    /// Rejects a cut that left source occurrences without an owner.
+    pub fn finish(self) -> Result<()> {
+        if !self.pending.is_empty() {
+            return refuse("last fold page leaves source rows without an owner".into());
+        }
+        Ok(())
     }
 
     /// Synthesize the next interval on the shared inputs. Compare its actual
@@ -217,42 +234,120 @@ impl<F: Field, R: Rank> Source<F, R> {
             })?,
             terminal: terminal.role,
         };
-        if let Some(expected) = pin
-            && expected != interval
+        let selected = pin.unwrap_or(interval);
+        if selected.terminal != interval.terminal
+            || selected.end > interval.end
+            || selected.end <= self.previous_end
         {
             return refuse(alloc::format!(
-                "fold cut {interval:?} differs from pinned {expected:?}"
+                "invalid source cut {selected:?} at {interval:?}"
             ));
         }
+        let deferred = (interval.end - selected.end) as usize;
+        let mut skip = BTreeSet::new();
+        let mut next = Vec::new();
+        if deferred != 0 {
+            // Public Write can emit arithmetic. It follows the body and may
+            // not be split off from its port by an input-only boundary move.
+            if !replay
+                || source.raw.len() != row_start + body_rows
+                || source.num_gates != start + body_gates
+            {
+                return refuse(
+                    "source cut crosses a public encoder or a custom paged block".into(),
+                );
+            }
+            for op in source.operations[op_start..op_end].iter().rev() {
+                match *op {
+                    Operation::Add(_) => continue,
+                    Operation::Row(row) => {
+                        let terms = source.expand(source.raw[row].1.clone());
+                        if terms
+                            .iter()
+                            .any(|&(w, _)| w != ONE && w as usize / 4 >= self.first)
+                        {
+                            return refuse(
+                                "boundary row needs a carry for a fresh source wire".into(),
+                            );
+                        }
+                        skip.insert(row);
+                        next.push(terms);
+                        if next.len() == deferred {
+                            break;
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if next.len() != deferred {
+                return refuse("cut crosses a gate or atomic invocation".into());
+            }
+            next.reverse();
+        }
         let compiled = if replay {
+            let names: BTreeMap<_, _> = live
+                .into_iter()
+                .map(|(local, global)| (global, local))
+                .collect();
+            let prefix = self
+                .pending
+                .iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|&(global, c)| {
+                            if global == ONE {
+                                Ok((ONE, c))
+                            } else {
+                                names.get(&global).map(|&w| (w, c)).ok_or_else(|| {
+                                    Error::Initialization(
+                            "next page cannot load the committed input of a boundary row".into())
+                                })
+                            }
+                        })
+                        .collect::<Result<Vec<_>>>()
+                })
+                .collect::<Result<Vec<_>>>()?;
             let program = compile(
                 source,
                 &source.operations[op_start..op_end],
-                live.into_iter()
-                    .map(|(local, global)| (global, local))
-                    .collect(),
+                names,
                 first,
                 &source.raw_outputs[output_start..],
+                &prefix,
+                &skip,
             )?;
-            Some(Compiled(Arc::new(Plan {
-                limit: R::blind_gate(),
-                held: vec![(first..first + body_gates).map(|n| n as u32).collect()],
-                slots: vec![],
-                programs: vec![program],
-                adds: body_adds,
-                constraints: body_rows,
-            })))
+            Some(Compiled {
+                plan: Arc::new(Plan {
+                    limit: R::blind_gate(),
+                    held: vec![(first..first + body_gates).map(|n| n as u32).collect()],
+                    slots: vec![],
+                    programs: vec![program],
+                    adds: body_adds,
+                    constraints: body_rows,
+                }),
+                prefix,
+                deferred,
+            })
         } else {
+            if !self.pending.is_empty() {
+                return refuse("custom paged block cannot receive a boundary row".into());
+            }
             None
         };
-        Ok((interval, compiled))
+        self.pending = next;
+        self.previous_end = selected.end;
+        Ok((selected, compiled))
     }
 }
 
 /// Executable interval over the source's committed inputs. A witness walk of
 /// the source supplies the gate assignments in occurrence order.
 #[derive(Clone, Debug)]
-pub struct Compiled<F: Field>(Arc<Plan<F>>);
+pub struct Compiled<F: Field> {
+    plan: Arc<Plan<F>>,
+    prefix: Vec<Vec<(u32, F)>>,
+    deferred: usize,
+}
 
 impl<F: Field> Compiled<F> {
     /// The ordinary staged circuit for this interval.
@@ -262,7 +357,7 @@ impl<F: Field> Compiled<F> {
     ) -> MultiStage<F, R, LastPagedCircuit<F, R, S, S::Last>> {
         MultiStage::new(LastPagedCircuit {
             circuit: source,
-            plan: self.0.clone(),
+            plan: self.plan.clone(),
             _last: PhantomData,
         })
     }
@@ -282,7 +377,15 @@ impl<F: Field> Compiled<F> {
             .map(|w| (w as u32, w as u32))
             .collect();
         let page = self.page(source.clone());
-        super::check::relocated::<F, R, _, _>(&*source, &page, first, first, &origins)?;
+        super::check::interval::<F, R, _, _>(
+            &*source,
+            &page,
+            first,
+            first,
+            &origins,
+            &self.prefix,
+            self.plan.constraints - self.deferred..self.plan.constraints,
+        )?;
         Ok(page)
     }
 }
@@ -293,9 +396,14 @@ fn compile<F: Field>(
     mut names: BTreeMap<u32, u32>,
     first: usize,
     outputs: &[u32],
+    prefix: &[Vec<(u32, F)>],
+    skip: &BTreeSet<usize>,
 ) -> Result<Program<F>> {
     names.insert(ONE, ONE);
     let mut program = Program::new(0);
+    for row in prefix {
+        program.enforce_zero(super::pager::coeffs(row.clone()));
+    }
     let mut own = first as u32;
     let get = |names: &BTreeMap<u32, u32>, w: u32| {
         names.get(&w).copied().ok_or_else(|| {
@@ -328,6 +436,7 @@ fn compile<F: Field>(
                     names.insert(VIRTUAL | name as u32, start + i as u32);
                 }
             }
+            Operation::Row(i) if skip.contains(&i) => {}
             Operation::Add(i) | Operation::Row(i) => {
                 let terms = if matches!(op, Operation::Add(_)) {
                     &source.virtuals[i]

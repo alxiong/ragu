@@ -391,9 +391,13 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
                 .base_case
                 .lift
                 .is_equal(dr, allocator, &Element::one())?;
-        is_base_case
-            .not(dr)
-            .conditional_enforce_equal(dr, allocator, &witnessed_c, &computed_c)?;
+        crate::internal::deadlines::enforce_fold_claim(
+            dr,
+            allocator,
+            &is_base_case,
+            &witnessed_c,
+            &computed_c,
+        )?;
 
         let (output, instance) = unified.finish(dr, allocator)?;
         Ok(WithAux::new(output, instance))

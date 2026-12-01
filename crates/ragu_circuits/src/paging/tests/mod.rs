@@ -801,19 +801,19 @@ impl Stage<Fp, R> for Seeds {
 
 /// `LEN` squarings, each followed by adding one of the stage's values:
 /// a circuit over a stage that every page reads.
-struct Seeded<const LEN: usize>;
+struct Seeded<const LEN: usize, const TRAILING: bool = false>;
 
-impl<const LEN: usize> Seeded<LEN> {
+impl<const LEN: usize, const TRAILING: bool> Seeded<LEN, TRAILING> {
     fn run(seeds: [Fp; 4]) -> Fp {
         (0..LEN).fold(seeds[0], |acc, step| acc.square() + seeds[step % 4])
     }
 }
 
-impl<const LEN: usize> Pageable<Fp, R> for Seeded<LEN> {
+impl<const LEN: usize, const TRAILING: bool> Pageable<Fp, R> for Seeded<LEN, TRAILING> {
     type Carry = ConstLen<256>;
 }
 
-impl<const LEN: usize> MultiStageCircuit<Fp, R> for Seeded<LEN> {
+impl<const LEN: usize, const TRAILING: bool> MultiStageCircuit<Fp, R> for Seeded<LEN, TRAILING> {
     type Last = Seeds;
     type Instance<'source> = Fp;
     type Witness<'source> = [Fp; 4];
@@ -843,6 +843,9 @@ impl<const LEN: usize> MultiStageCircuit<Fp, R> for Seeded<LEN> {
         for step in 0..LEN {
             acc = acc.square(dr)?;
             acc = acc.add(dr, &seeds[step % 4]);
+        }
+        if TRAILING {
+            dr.enforce_equal(seeds[0].wire(), seeds[3].wire())?;
         }
         Ok(WithAux::new(acc, D::unit()))
     }
@@ -2244,5 +2247,41 @@ fn composed_intervals_replay_nested_calls_with_a_shared_input() -> Result<()> {
             .section(&MultiStage::new(Seeded::<5>), &[], true, None)
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn a_composed_interval_straddles_two_source_sections() -> Result<()> {
+    let stages = [regular::Declaration::of::<Fp, R, Seeds>(7)];
+    let first = Arc::new(MultiStage::new(Seeded::<5, true>));
+    let second = Arc::new(MultiStage::new(SeededCalls::<3>));
+    let mut census = composition::Source::new(&stages)?;
+    let (mut boundary, _) = census.section(&first, &[7], false, None)?;
+    boundary.end -= 1;
+    let (end, _) = census.section(&second, &[7], false, None)?;
+    let mut source = composition::Source::new(&stages)?;
+    let (_, one) = source.section(&first, &[7], true, Some(boundary))?;
+    let (_, two) = source.section(&second, &[7], true, Some(end))?;
+    source.finish()?;
+    let one = one.unwrap().checked(first.clone())?;
+    let two = two.unwrap().checked(second)?;
+    let seeds = [3, 5, 7, 3].map(Fp::from);
+    let stage = <Seeds as StageExt<Fp, R>>::rx(Blind::<Fp>::random(&mut rand::rng()), seeds)?;
+    assert!(page_claim_holds(
+        one,
+        seeds,
+        Seeded::<5>::run(seeds),
+        &stage
+    )?);
+    assert!(page_claim_holds(
+        two,
+        seeds,
+        SeededCalls::<3>::run(seeds),
+        &stage
+    )?);
+    // Dropping the last interval would lose the defining source occurrence.
+    let mut incomplete = composition::Source::new(&stages)?;
+    incomplete.section(&first, &[7], true, Some(boundary))?;
+    assert!(incomplete.finish().is_err());
     Ok(())
 }

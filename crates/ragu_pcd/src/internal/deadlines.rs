@@ -86,3 +86,55 @@ where
         })?,
     })
 }
+
+/// The two child traces determine their ordered instances before W. The
+/// parent's preamble commits its encoding before Y and both child claims use
+/// that encoding at Y. This rule applies only outside bootstrap. Check the
+/// emitted final claim guard before granting the two child input facts.
+pub(super) fn child_exports<
+    C: crate::profile::ProfiledCycle,
+    R: ragu_circuits::polynomials::Rank,
+    const H: usize,
+    S,
+>(
+    circuit: &ragu_circuits::staging::MultiStage<C::CircuitField, R, S>,
+) -> Result<[ragu_circuits::paging::Deadline; 2]>
+where
+    S: ragu_circuits::staging::MultiStageCircuit<C::CircuitField, R>,
+{
+    use ragu_circuits::{
+        paging::{Deadline, check_guarded_claim},
+        staging::{stage_wire_indices, wires_of},
+    };
+
+    use super::{native::stages::preamble::Stage, transcript::W};
+    check_guarded_claim(circuit, "c")?;
+    Ok([
+        Deadline {
+            name: "child.left",
+            round: W::ROUND as usize,
+            slots: stage_wire_indices::<_, R, Stage<C, R, H>>(|p| wires_of(&p.left))?,
+        },
+        Deadline {
+            name: "child.right",
+            round: W::ROUND as usize,
+            slots: stage_wire_indices::<_, R, Stage<C, R, H>>(|p| wires_of(&p.right))?,
+        },
+    ])
+}
+
+/// Outside the header-derived bootstrap case, the public c is the final
+/// reduction of the child claims. Recording observes all three operands so
+/// setup can find this multiplication and all three binding rows.
+pub(super) fn enforce_fold_claim<'dr, D: Driver<'dr>>(
+    dr: &mut D,
+    allocator: &mut impl ragu_primitives::allocator::Allocator<'dr, D>,
+    bootstrap: &ragu_primitives::Boolean<'dr, D>,
+    claim: &ragu_primitives::Element<'dr, D>,
+    computed: &ragu_primitives::Element<'dr, D>,
+) -> Result<()> {
+    dr.guarded_equality(bootstrap.wire(), claim.wire(), computed.wire());
+    bootstrap
+        .not(dr)
+        .conditional_enforce_equal(dr, allocator, claim, computed)
+}

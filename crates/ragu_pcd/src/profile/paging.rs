@@ -948,7 +948,10 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     }
 
     /// Close the ownership ledger once all fold circuits have registered.
-    pub(crate) fn finish_fold(self) -> Result<Plans<F>> {
+    pub(crate) fn finish_fold(mut self) -> Result<Plans<F>> {
+        if let Some(source) = self.source.take() {
+            source.finish()?;
+        }
         (self.check_targets)(&self.registered)?;
         if self
             .recipe
@@ -1351,6 +1354,24 @@ impl<F: Field, R: Rank> Prover<F, R> {
         }
         Ok(())
     }
+}
+
+/// Register the two fold sides at a candidate's own recursive shape. Used by
+/// the offline wallet census to time just registration, without hashing the
+/// registries or creating a bootstrap proof. The candidate has one application
+/// step with no application-stage inputs or external source registries.
+///
+/// # Errors
+/// Propagates any error in registering or checking either side.
+#[cfg(feature = "test-utils")]
+pub fn fold_census<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+) -> Result<(Vec<Interval>, Vec<Interval>)> {
+    let domain = native::total_circuit_counts::<C::Profile>(1).1;
+    let (_, native) =
+        native::register_all::<C, R, H>(RegistryBuilder::new(), params, domain, 0, None, None)?;
+    let (_, nested) = nested::register_all::<C, R>(RegistryBuilder::new(), params, None, None)?;
+    Ok((native.intervals, nested.intervals))
 }
 
 /// How one of the fuse's internal circuits sizes up, and what its profile
