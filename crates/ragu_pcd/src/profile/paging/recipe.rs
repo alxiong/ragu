@@ -11,20 +11,25 @@ use ragu_circuits::{
     paging::composition::Interval,
     polynomials::{Rank, WalletRank},
 };
-use ragu_core::{Error, Result, pasta::Pasta};
+use ragu_core::{Cycle, Error, Result, pasta::Pasta};
 
 use super::{Target, native};
-use crate::profile::{Aggregator, ProfiledCycle, Standard};
+use crate::profile::{Aggregator, Profile, ProfiledCycle, Standard};
 
 // Pack the values at compile time. The census reports these bytes, independent
 // of the host ABI and the padding Rust would give the source tuples.
-type Entry = [u8; 7];
-type Parent = [u8; 4];
-const ROOT: u16 = u16::MAX;
-const VERSION: u16 = 1;
+/// Encoded page end, terminal stage role and public target.
+pub type Entry = [u8; 7];
+/// Encoded stage role and parent role.
+pub type Parent = [u8; 4];
+/// Parent role for a root stage in the packed table.
+pub const ROOT: u16 = u16::MAX;
+/// Version of the packed fold recipe.
+pub const VERSION: u16 = 1;
 const _: () = assert!(VERSION == ragu_circuits::paging::regular::VERSION);
 
-const fn pages<const N: usize>(rows: [(u32, u16, Target); N]) -> [Entry; N] {
+/// Pack the source atom end, terminal and public target of each page.
+pub const fn pages<const N: usize>(rows: [(u32, u16, Target); N]) -> [Entry; N] {
     let mut entries = [[0; 7]; N];
     let mut i = 0;
     while i < N {
@@ -37,7 +42,12 @@ const fn pages<const N: usize>(rows: [(u32, u16, Target); N]) -> [Entry; N] {
     entries
 }
 
-const fn tree<const N: usize>(offset: u16, rows: [(u16, u16); N]) -> [Parent; N] {
+/// Pack stage roles and parents, in parent-first order. The optional offset
+/// translates the roles when the profile has more circuit slots.
+///
+/// # Panics
+/// A translated role must fit in the two-byte encoding.
+pub const fn tree<const N: usize>(offset: u16, rows: [(u16, u16); N]) -> [Parent; N] {
     let mut entries = [[0; 4]; N];
     let mut i = 0;
     while i < N {
@@ -323,7 +333,9 @@ impl Layout {
         shape: Option<(usize, u32)>,
     ) -> Self {
         match selection {
-            Selection::Profile => Recipe::select::<C, R>(shape).map_or(Self::Source, Self::Packed),
+            Selection::Profile => {
+                C::Profile::fold_recipe::<C::Base, R>(shape).map_or(Self::Source, Self::Packed)
+            }
             #[cfg(feature = "test-utils")]
             Selection::Record => Self::Source,
             #[cfg(feature = "test-utils")]
@@ -354,18 +366,38 @@ impl Layout {
     }
 }
 
-pub(super) struct Recipe {
+/// Pinned regular fold layout for one side of a concrete profile. Stage
+/// capacities and canonical inputs are checked against the registered types.
+pub struct Recipe {
+    pub(super) version: u16,
     entries: &'static [Entry],
     tree: &'static [Parent],
     domain_atoms: i64,
 }
 
 impl Recipe {
-    pub(super) fn select<C: ProfiledCycle, R: Rank>(shape: Option<(usize, u32)>) -> Option<Self> {
-        if TypeId::of::<C::Base>() != TypeId::of::<Pasta>() || R::RANK != WalletRank::RANK {
+    /// Use an offline census's packed stage and page tables. The loader checks
+    /// the version, parent links, exclusive ends, budgets and public targets.
+    pub const fn from_tables(
+        version: u16,
+        tree: &'static [Parent],
+        entries: &'static [Entry],
+    ) -> Self {
+        Self {
+            version,
+            tree,
+            entries,
+            domain_atoms: 0,
+        }
+    }
+
+    pub(crate) fn built_in<C: Cycle, R: Rank, P: Profile>(
+        shape: Option<(usize, u32)>,
+    ) -> Option<Self> {
+        if TypeId::of::<C>() != TypeId::of::<Pasta>() || R::RANK != WalletRank::RANK {
             return None;
         }
-        let profile = TypeId::of::<C::Profile>();
+        let profile = TypeId::of::<P>();
         let standard = profile == TypeId::of::<Standard>();
         let agg4 = profile == TypeId::of::<Aggregator<4>>();
         let agg50 = profile == TypeId::of::<Aggregator<50>>();
@@ -381,7 +413,7 @@ impl Recipe {
                     _ => return None,
                 };
                 // Hashes1 uses one gate and two rows per circuit-ID squaring.
-                let reference = native::total_circuit_counts::<C::Profile>(1).1;
+                let reference = native::total_circuit_counts::<P>(1).1;
                 let offset = 3 * (i64::from(domain) - i64::from(reference));
                 let parents = if standard {
                     NATIVE_TREE
@@ -393,6 +425,7 @@ impl Recipe {
             _ => return None,
         };
         Some(Self {
+            version: VERSION,
             entries,
             tree,
             domain_atoms,

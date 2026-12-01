@@ -70,7 +70,8 @@ use ragu_primitives::{WithSuffix, vec::Len};
 use rand::CryptoRng;
 use udon::field::Field;
 
-mod recipe;
+/// Compact recipe types and constructors used by [`Profile::fold_recipe`].
+pub mod recipe;
 pub(crate) use recipe::Selection;
 mod targets;
 
@@ -224,12 +225,18 @@ pub enum Circuit {
 /// recursion and by the terminal decider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(crate) enum Target {
+pub enum Target {
+    /// The side's ordered unified instance.
     Unified,
+    /// Unified fields extended with the application header and circuit ID.
     Header,
+    /// Unified fields extended with native online evaluations.
     NativeEvaluations,
+    /// Unified fields extended with nested online evaluations.
     NestedEvaluations,
+    /// Unified fields extended with the walk's online commitment coordinates.
     WalkBinding,
+    /// The side's empty statement, with its prescribed native suffix.
     Unit,
 }
 
@@ -968,6 +975,11 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     ) -> Result<()> {
         self.recipe = recipe::Layout::select::<C, R>(selection, shape);
         if let recipe::Layout::Packed(recipe) = &self.recipe {
+            if recipe.version != recipe::VERSION {
+                return Err(Error::Initialization(
+                    "unsupported fold recipe version".into(),
+                ));
+            }
             ragu_circuits::paging::regular::check_canonical_stages::<R>(&recipe.parents(), stages)?;
         }
         self.source = Some(Source::new(stages)?);

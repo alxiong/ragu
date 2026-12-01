@@ -127,16 +127,67 @@ fn eleven_payload_elements_in_fifty_wires() -> Result<()> {
 /// its own profile makes the recursive shape solver include its extra pages
 /// in both batches, stage reservations and quotient degrees.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Seven;
-impl Profile for Seven {
-    const NAME: &'static str = "fold-census-seven";
+struct Walk<const N: usize>;
+type Seven = Walk<7>;
+impl<const N: usize> Profile for Walk<N> {
+    const NAME: &'static str = if N == 7 {
+        "fold-census-seven"
+    } else {
+        "fold-census-nine"
+    };
     const NATIVE_EXTENSION: usize = 0;
     const NESTED_EXTENSION: usize = 0;
     // Move one full generator multiplication through the old third/fourth
     // binder boundary. The child still exports the same full point.
     const CHALLENGE_PREFIXES: [u8; 3] = [2, 4, 7];
-    const NATIVE_ENDOSCALINGS_PER_STEP: usize = 7;
-    const NESTED_ENDOSCALINGS_PER_STEP: usize = 7;
+    const NATIVE_ENDOSCALINGS_PER_STEP: usize = N;
+    const NESTED_ENDOSCALINGS_PER_STEP: usize = N;
+    fn fold_recipe<Base: ragu_core::Cycle, R: Rank>(
+        native: Option<(usize, u32)>,
+    ) -> Option<ragu_pcd::profile::paging::recipe::Recipe> {
+        use ragu_pcd::profile::paging::{
+            Target::*,
+            recipe::{Entry, Parent, ROOT, Recipe, VERSION, pages, tree},
+        };
+        if N != 7 || native.is_some() || R::RANK != WalletRank::RANK {
+            return None;
+        }
+        const STAGES: &[Parent] = &tree(
+            0,
+            [
+                (15, ROOT),
+                (18, 15),
+                (16, 18),
+                (17, 16),
+                (19, 17),
+                (20, 19),
+                (21, 20),
+                (22, 21),
+                (23, 22),
+                (24, 23),
+                (25, 24),
+                (26, 25),
+            ],
+        );
+        const PAGES: &[Entry] = &pages([
+            (9182, 16, Unit),
+            (18364, 16, Unit),
+            (27546, 16, Unit),
+            (36728, 16, Unit),
+            (45910, 16, Unit),
+            (55092, 16, Unit),
+            (64274, 16, Unit),
+            (73456, 16, Unit),
+            (82638, 16, Unit),
+            (91820, 16, Unit),
+            (101002, 16, Unit),
+            (110184, 16, Unit),
+            (116744, 16, Unit),
+            (120153, 26, Unified),
+            (122016, 26, NestedEvaluations),
+        ]);
+        Some(Recipe::from_tables(VERSION, STAGES, PAGES))
+    }
     type Context<'params, Base, R, B>
         = ()
     where
@@ -185,6 +236,15 @@ fn compare_walk_cuts() -> Result<()> {
             assert!(first.0 + first.1 < neighbor.0 + neighbor.1);
         }};
     }
+    // The points fork has the same reservations at both header widths.
+    // Test the next longer interval at its own recursive walk dimensions.
+    type Nine = Profiled<Pasta, Walk<9>>;
+    let native = ragu_pcd::profile::paging::native_walk_census::<Nine, WalletRank>()?;
+    let nested = ragu_pcd::profile::paging::nested_walk_census::<Nine, WalletRank>()?;
+    let (ng, nr) = (native[0].gates, native[0].constraints);
+    let (sg, sr) = (nested[0].gates, nested[0].constraints);
+    println!("nine endoscalings: native {ng} gates and {nr} rows, nested {sg} gates and {sr} rows");
+    assert!(ng.max(sg) > WalletRank::blind_gate() || nr.max(sr) >= WalletRank::num_coeffs());
     compare!(4);
     compare!(50);
     type Neighbor = Profiled<Pasta, Seven>;

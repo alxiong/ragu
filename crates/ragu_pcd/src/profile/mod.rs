@@ -322,6 +322,16 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// Nested counterpart of [`Self::NATIVE_ONLINE_CONSUMERS`].
     const NESTED_ONLINE_CONSUMERS: &'static [u32] = &[];
 
+    /// Select one side's pinned fold recipe for the base curve and rank.
+    /// Native registration supplies the header width and the log of the
+    /// circuit-ID domain. Nested registration supplies `None`. A profile
+    /// without a pin uses its typed source boundaries.
+    fn fold_recipe<Base: Cycle, R: Rank>(
+        native: Option<(usize, u32)>,
+    ) -> Option<paging::recipe::Recipe> {
+        paging::recipe::Recipe::built_in::<Base, R, Self>(native)
+    }
+
     /// Prefix lengths of the nested challenge sum stored in the three native
     /// Eval point slots. The fold checks each accumulated point at the end of
     /// its source interval. The last interval continues through U, the sign
