@@ -5,7 +5,7 @@
 //! select the native commitment through the ordered export schema.
 
 use alloc::{format, vec::Vec};
-use core::marker::PhantomData;
+use core::{any::TypeId, marker::PhantomData};
 
 use ragu_circuits::{
     paging::check_stage_bindings,
@@ -23,25 +23,25 @@ use crate::{
 
 /// Field locations identified by traversing the actual typed stage gadgets.
 /// The walk's final interstitial is an export without an absorbed bridge.
-fn field<C: Affine, R: Rank, P: Profile>(role: Export) -> Result<(RxIndex, Vec<usize>)> {
+fn field<C: Affine, R: Rank, P: Profile>(role: Export) -> Result<(TypeId, Vec<usize>)> {
     macro_rules! point {
-        ($bridge:ident, $stage:ident, $field:ident $([$index:expr])?) => {{
-            (RxIndex::$bridge, stage_wire_indices::<_, R, stages::$stage::Stage<C, R, P>>(
+        ($stage:ident, $field:ident $([$index:expr])?) => {{
+            (TypeId::of::<stages::$stage::Stage<C,R,P>>(), stage_wire_indices::<_, R, stages::$stage::Stage<C, R, P>>(
                 |s| wires_of(&s.$field $([$index])?),
             )?)
         }};
     }
     Ok(match role {
-        Export::Preamble => point!(BridgeSPrime, s_prime, native_preamble),
-        Export::InnerError => point!(BridgeInnerError, inner_error, native_inner_error),
-        Export::OuterError => point!(BridgeOuterError, outer_error, native_outer_error),
-        Export::Query => point!(BridgeQuery, query, native_query),
-        Export::Eval => point!(BridgeEval, eval, native_eval),
-        Export::A => point!(BridgeAB, ab, a),
-        Export::B => point!(BridgeAB, ab, b),
-        Export::RegistryXY => point!(BridgeQuery, query, registry_xy),
+        Export::Preamble => point!(s_prime, native_preamble),
+        Export::InnerError => point!(inner_error, native_inner_error),
+        Export::OuterError => point!(outer_error, native_outer_error),
+        Export::Query => point!(query, native_query),
+        Export::Eval => point!(eval, native_eval),
+        Export::A => point!(ab, a),
+        Export::B => point!(ab, b),
+        Export::RegistryXY => point!(query, registry_xy),
         Export::P => (
-            RxIndex::PointsStage,
+            TypeId::of::<PointsStage<C, P>>(),
             stage_wire_indices::<_, R, PointsStage<C, P>>(|s| {
                 wires_of(
                     s.interstitials
@@ -50,13 +50,13 @@ fn field<C: Affine, R: Rank, P: Profile>(role: Export) -> Result<(RxIndex, Vec<u
                 )
             })?,
         ),
-        Export::PointsBinding => point!(BridgePreamble, preamble, native_points_binding),
-        Export::PointsPreamble => point!(BridgePreamble, preamble, native_points_preamble),
-        Export::PointsRegistryWx => point!(BridgeSPrime, s_prime, native_points_registry_wx),
-        Export::PointsAb => point!(BridgeAB, ab, native_points_ab),
-        Export::PointsF => point!(BridgeF, f, native_points_f),
-        Export::Online0 => point!(BridgePreamble, preamble, online_commitments[0]),
-        Export::Online1 => point!(BridgePreamble, preamble, online_commitments[1]),
+        Export::PointsBinding => point!(preamble, native_points_binding),
+        Export::PointsPreamble => point!(preamble, native_points_preamble),
+        Export::PointsRegistryWx => point!(s_prime, native_points_registry_wx),
+        Export::PointsAb => point!(ab, native_points_ab),
+        Export::PointsF => point!(f, native_points_f),
+        Export::Online0 => point!(preamble, online_commitments[0]),
+        Export::Online1 => point!(preamble, online_commitments[1]),
     })
 }
 
@@ -166,12 +166,16 @@ fn check_availability(links: &[(Export, RxIndex)]) -> Result<()> {
 /// supply evidence for a prefix obligation.
 pub(super) fn check<C: Affine, R: Rank, P: Profile>(
     circuit: &MultiStage<C::Base, R, collapse::Circuit<C, R, P>>,
+    roles: &[(TypeId, RxIndex)],
 ) -> Result<()> {
     ragu_circuits::paging::check_guarded_claim(circuit, "c")?;
     let mut pairs = Vec::new();
     let mut links = Vec::new();
     for (index, role) in Export::ALL.into_iter().enumerate() {
-        let (bridge, coords) = field::<C, R, P>(role)?;
+        let (stage, coords) = field::<C, R, P>(role)?;
+        let (_, bridge) = roles.iter().find(|(ty, _)| *ty == stage).ok_or_else(|| {
+            Error::Initialization("bridge field has no registered commitment identity".into())
+        })?;
         let [x, y] = coords.as_slice() else {
             return Err(Error::Initialization(
                 "expected both bridge point coordinates".into(),
@@ -179,7 +183,7 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
         };
         let start = 5 + 2 * index;
         pairs.extend([(start, *x), (start + 1, *y)]);
-        links.push((role, bridge));
+        links.push((role, *bridge));
     }
     use crate::internal::deadlines::stage;
     ragu_circuits::paging::check_deadlines(

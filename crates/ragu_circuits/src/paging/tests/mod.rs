@@ -2285,3 +2285,77 @@ fn a_composed_interval_straddles_two_source_sections() -> Result<()> {
     assert!(incomplete.finish().is_err());
     Ok(())
 }
+
+#[test]
+fn a_guarded_public_claim_requires_its_actual_guard_and_wire() {
+    use ragu_primitives::Boolean;
+    struct Claim {
+        swapped: bool,
+        private: bool,
+    }
+    impl Circuit<Fp> for Claim {
+        type Instance<'source> = Fp;
+        type Witness<'source> = (bool, Fp, Fp);
+        type Output = Kind![Fp; Element<'_, _>];
+        type Aux<'source> = ();
+        fn instance<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            v: DriverValue<D, Fp>,
+        ) -> Result<Bound<'dr, D, Self::Output>> {
+            Element::alloc(dr, &mut (), v)
+        }
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            w: DriverValue<D, (bool, Fp, Fp)>,
+        ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, ()>>> {
+            let bootstrap = Boolean::alloc(dr, &mut (), w.as_ref().map(|x| x.0))?;
+            let c = Element::alloc(dr, &mut (), w.as_ref().map(|x| x.1))?;
+            let folded = Element::alloc(dr, &mut (), w.map(|x| x.2))?;
+            dr.public_field("c", true, core::slice::from_ref(c.wire()));
+            dr.guarded_equality(bootstrap.wire(), c.wire(), folded.wire());
+            let guard = if self.swapped {
+                bootstrap
+            } else {
+                bootstrap.not(dr)
+            };
+            guard.conditional_enforce_equal(dr, &mut (), &c, &folded)?;
+            Ok(WithAux::new(
+                if self.private { folded } else { c },
+                D::unit(),
+            ))
+        }
+    }
+    let good = Claim {
+        swapped: false,
+        private: false,
+    };
+    assert!(check_guarded_claim(&good, "c").is_ok());
+    assert_eq!(
+        check_public_fields(&good, &[("c", 1)], 0, false).unwrap(),
+        ["c"]
+    );
+    assert!(
+        check_guarded_claim(
+            &Claim {
+                swapped: true,
+                private: false
+            },
+            "c"
+        )
+        .is_err()
+    );
+    assert!(
+        check_public_fields(
+            &Claim {
+                swapped: false,
+                private: true
+            },
+            &[("c", 1)],
+            0,
+            false
+        )
+        .is_err()
+    );
+}

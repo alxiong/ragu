@@ -40,6 +40,7 @@ pub struct Source<F: Field, R: Rank> {
     inputs: BTreeMap<TypeId, Input>,
     first: usize,
     previous_end: u32,
+    valid: bool,
     // Source row occurrences after the preceding cut. Terms use global
     // committed input identities, including their coefficients.
     pending: Vec<Vec<(u32, F)>>,
@@ -105,6 +106,7 @@ impl<F: Field, R: Rank> Source<F, R> {
             dr,
             inputs,
             previous_end: 0,
+            valid: true,
             pending: Vec::new(),
             marker: PhantomData,
         })
@@ -115,6 +117,9 @@ impl<F: Field, R: Rank> Source<F, R> {
     /// # Errors
     /// Rejects a cut that left source occurrences without an owner.
     pub fn finish(self) -> Result<()> {
+        if !self.valid {
+            return refuse("composed source contains a failed section".into());
+        }
         if !self.pending.is_empty() {
             return refuse("last fold page leaves source rows without an owner".into());
         }
@@ -139,6 +144,11 @@ impl<F: Field, R: Rank> Source<F, R> {
     where
         S::Last: 'static,
     {
+        // Synthesis can fail after appending gates and calls. Only a complete
+        // recording may be extended or accepted as the end of the relation.
+        if !core::mem::replace(&mut self.valid, false) {
+            return refuse("cannot extend a failed source recording".into());
+        }
         let terminal = self
             .inputs
             .get(&TypeId::of::<S::Last>())
@@ -336,6 +346,7 @@ impl<F: Field, R: Rank> Source<F, R> {
         };
         self.pending = next;
         self.previous_end = selected.end;
+        self.valid = true;
         Ok((selected, compiled))
     }
 }

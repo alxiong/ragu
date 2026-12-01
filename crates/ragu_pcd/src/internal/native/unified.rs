@@ -430,18 +430,18 @@ define_unified_instance! {
 ///
 /// Each slot holds a pre-extracted `W` witness input value and an allocation
 /// function `W → T`. A circuit fills the slot using one of three methods,
-/// or leaves it for `finish` to handle via [`take`](Self::take):
+/// or leaves it for `finish` to handle via [`take_observed`](Self::take_observed):
 ///
 /// | Method | Source | Marks covered? | Use case |
 /// |--------|--------|----------------|----------|
 /// | [`read`](Self::read)       | witness input | no  | Another circuit covers this slot |
 /// | [`provide`](Self::provide) | in-circuit | yes | This circuit computed the value |
 /// | [`receive`](Self::receive) | witness input | yes | This circuit constrains the value |
-/// | [`take`](Self::take)       | witness input | no  | Internal — used by `finish` |
+/// | [`take_observed`](Self::take_observed)       | witness input | no  | Internal — used by `finish` |
 ///
 /// Use [`read`](Self::read) when the circuit needs the allocated `T`
 /// during constraint emission but another circuit is responsible for constraining
-/// it. Omit it and let `finish` call [`take`](Self::take) when the circuit
+/// it. Omit it and let `finish` call [`take_observed`](Self::take_observed) when the circuit
 /// does not reference the field at all.
 ///
 /// "Covered" means this circuit takes responsibility for constraining the

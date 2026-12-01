@@ -57,6 +57,16 @@ impl<'dr, C: Marker, D: Driver<'dr>> WireMap<D::F> for Components<'_, 'dr, C, D>
 }
 
 impl<'dr, C: Marker, D: Driver<'dr>> Sink<'_, 'dr, C, D> {
+    pub(super) fn each<'a, G: Gadget<'dr, D> + 'a>(
+        &mut self,
+        name: &'static str,
+        values: impl IntoIterator<Item = &'a G>,
+    ) -> Result<()> {
+        values
+            .into_iter()
+            .try_for_each(|value| self.value(name, value))
+    }
+
     pub(super) fn value<G: Gadget<'dr, D>>(&mut self, name: &'static str, value: &G) -> Result<()> {
         value.map(&mut Components {
             name,

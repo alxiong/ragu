@@ -204,7 +204,16 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
             b.value("child.right", &preamble.right)
         })?;
         before::<transcript::Y>().bind(dr, |b| b.value("native.preamble", &preamble))?;
-        before::<transcript::Mu>().bind(dr, |b| b.value("native.inner_error", &inner_error))?;
+        before::<transcript::Mu>().bind(dr, |b| {
+            b.each(
+                "native.inner_error",
+                inner_error
+                    .error_terms
+                    .iter()
+                    .flat_map(|group| group.iter()),
+            )?;
+            b.value("native.inner_error", &inner_error.randomizer_c)
+        })?;
         before::<transcript::MuPrime>()
             .bind(dr, |b| b.value("native.outer_error", &outer_error))?;
 
