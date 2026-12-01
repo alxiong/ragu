@@ -61,7 +61,7 @@ pub use verifier::{Accumulator, Guard, verify_proof};
 /// Profiles share this protocol domain. Compression opens the native and
 /// nested registry restrictions against the receiving application's tagged
 /// registries, preserving the fuse's setup binding.
-pub const IPA_TAG: &[u8] = b"ragu-ipa-v2";
+pub const IPA_TAG: &[u8] = b"ragu-ipa-v3";
 
 /// Log-size unblinded IPA opening proof.
 #[derive(Clone, Debug, PartialEq, Eq)]

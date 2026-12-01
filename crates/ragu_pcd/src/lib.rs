@@ -168,4 +168,4 @@ pub mod bridge_hash {
 /// Profiles share this protocol domain. Their setup separation is carried by
 /// the tagged native and nested registry polynomials committed in the fuse
 /// and checked by the verifiers; see [`profile`].
-pub(crate) const RAGU_TAG: &[u8] = b"ragu-pcd-v2";
+pub(crate) const RAGU_TAG: &[u8] = b"ragu-pcd-v3";

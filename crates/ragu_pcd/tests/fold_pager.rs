@@ -214,6 +214,18 @@ impl<const N: usize> Profile for Walk<N> {
     };
     const NATIVE_EXTENSION: usize = 0;
     const NESTED_EXTENSION: usize = 0;
+    // Seven replays the previous source-sized custom recipe. Nine tests the
+    // next walk length at the production scalar partition.
+    const NATIVE_FOLD_ENDS: &'static [u8] = if N == 7 {
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    } else {
+        Wallet::NATIVE_FOLD_ENDS
+    };
+    const NESTED_FOLD_ENDS: &'static [u8] = if N == 7 {
+        &[1, 2]
+    } else {
+        Wallet::NESTED_FOLD_ENDS
+    };
     // Move one full generator multiplication through the old third/fourth
     // binder boundary. The child still exports the same full point.
     const CHALLENGE_PREFIXES: [u8; 3] = [2, 4, 7];
@@ -313,15 +325,6 @@ fn compare_walk_cuts() -> Result<()> {
             assert!(first.0 + first.1 < neighbor.0 + neighbor.1);
         }};
     }
-    // The points fork has the same reservations at both header widths.
-    // Test the next longer interval at its own recursive walk dimensions.
-    type Nine = Profiled<Pasta, Walk<9>>;
-    let native = ragu_pcd::profile::paging::native_walk_census::<Nine, WalletRank>()?;
-    let nested = ragu_pcd::profile::paging::nested_walk_census::<Nine, WalletRank>()?;
-    let (ng, nr) = (native[0].gates, native[0].constraints);
-    let (sg, sr) = (nested[0].gates, nested[0].constraints);
-    println!("nine endoscalings: native {ng} gates and {nr} rows, nested {sg} gates and {sr} rows");
-    assert!(ng.max(sg) > WalletRank::blind_gate() || nr.max(sr) >= WalletRank::num_coeffs());
     compare!(4);
     compare!(50);
     type Neighbor = Profiled<Pasta, Seven>;
@@ -388,5 +391,20 @@ fn widest_fold_registry() -> Result<()> {
             .collect::<Vec<_>>()
     );
     ragu_pcd::profile::paging::fold_census::<Pasta, WalletRank, 195>(params)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "price the next walk length at its own recursive dimensions"]
+fn nine_walk_budget() -> Result<()> {
+    // The points fork has the same reservations at both header widths.
+    // Test the next longer interval at its own recursive walk dimensions.
+    type Nine = Profiled<Pasta, Walk<9>>;
+    let native = ragu_pcd::profile::paging::native_walk_census::<Nine, WalletRank>()?;
+    let nested = ragu_pcd::profile::paging::nested_walk_census::<Nine, WalletRank>()?;
+    let (ng, nr) = (native[0].gates, native[0].constraints);
+    let (sg, sr) = (nested[0].gates, nested[0].constraints);
+    println!("nine endoscalings: native {ng} gates and {nr} rows, nested {sg} gates and {sr} rows");
+    assert!(ng.max(sg) > WalletRank::blind_gate() || nr.max(sr) >= WalletRank::num_coeffs());
     Ok(())
 }

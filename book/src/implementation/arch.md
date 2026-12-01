@@ -144,7 +144,7 @@ APIs that represent, compute, or manipulate them.
 | Public input / instance encoding $k(Y)$ | `Circuit::Output: Write<F>` and `CircuitExt::ky()` | `ragu_circuits` |
 | Domain | `Domain<F>` | `udon` |
 | Polynomial commitment (IPA) | `polynomials::sparse::Polynomial::commit()` | `ragu_circuits` |
-| Transcript (Fiat-Shamir) | internal `Transcript` over `Sponge<'dr, D, P>`, tagged `ragu-pcd-v2`; compression adds `ipa::CycleTranscript`, tagged `ragu-ipa-v2` | `ragu_pcd` |
+| Transcript (Fiat-Shamir) | internal `Transcript` over `Sponge<'dr, D, P>`, tagged `ragu-pcd-v3`; compression adds `ipa::CycleTranscript`, tagged `ragu-ipa-v3` | `ragu_pcd` |
 | [Registry tag](../guide/configuration.md#registry-tags) | `registry::Tag`, derived by `RegistryBuilder::finalize()` from the `wiring::monomials` of every registered circuit; read through `Registry::tag()` | `ragu_circuits` |
 | Computational backend | `Backend`, `ReferenceBackend`; selected through `ApplicationBuilder::with_backend()` | `ragu_backend`, `ragu_pcd` |
 | PCD step | `Step<C>` | `ragu_pcd` |

@@ -64,6 +64,8 @@ fn decoded_proof_equals_the_original_and_rejects_wrong_vector_lengths() {
     reject_lengths!(
         native_fold_rxs,
         native_fold_commitments,
+        nested_fold_rxs,
+        nested_fold_commitments,
         native_endoscaling_step_rxs,
         native_endoscaling_step_commitments,
         nested_endoscaling_step_rxs,

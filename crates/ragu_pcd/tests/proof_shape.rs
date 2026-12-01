@@ -131,6 +131,12 @@ fn check_shapes<C: IpaCycle + ProfiledCycle, R: Rank>(app: &Application<'_, C, R
         honest.proof().native_fold_rxs[0],
         honest.proof().native_fold_commitments[0]
     );
+    check_pair!(
+        nested_fold_rxs,
+        nested_fold_commitments,
+        honest.proof().nested_fold_rxs[0],
+        honest.proof().nested_fold_commitments[0]
+    );
 }
 
 #[test]

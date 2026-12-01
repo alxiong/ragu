@@ -131,7 +131,7 @@ step's header and one accumulator per curve.
 On each **Challenge** line, $\mathcal{V}$ sends the indicated field elements,
 drawn uniformly from $\F_p$. In the compiled protocol, Ragu derives them from
 one [Poseidon transcript](construction/cycle.md#transcript) tagged
-`ragu-pcd-v2`. It absorbs the named bridge commitment, affine $x$ coordinate
+`ragu-pcd-v3`. It absorbs the named bridge commitment, affine $x$ coordinate
 then $y$, and squeezes the challenges in order. Replay rejects an identity
 point. Each raw squeeze must be below $2^{254}$ to supply its nested lift.
 Only the final squeeze is retried.

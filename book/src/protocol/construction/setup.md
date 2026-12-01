@@ -164,151 +164,54 @@ then runs in this order.
 
 ## Polynomial Orders {#rx-order}
 
-Many lists in this section run over the [rx polynomials](cycle.md#notation) of
-one side in the order of `RxIndex::ALL`.
+The Standard profile at rank 14 uses the following polynomial order. A scalar page is named for the last source operation it contains. All its source operations share that page's commitment.
 
-| Rx Position | Native `RxIndex` | Rx Position | Nested `RxIndex` |
+| Native rx positions | Contents | Nested rx positions | Contents |
 |---|---|---|---|
-| 0 | `Hashes1` | 0 to 30 | `EndoscalingStep(0..=30)` |
-| 1 | `Hashes2` | 31 | `Collapse` |
-| 2 | `Collapse` | 32 | `ComputeV` |
-| 3 | `ComputeV` | 33 | `EndoscalarStage` |
-| 4 to 7 | `BindChallenges(0..=3)` | 34 | `PointsStage` |
-| 8 | `BindBeta` | 35 | `BridgePreamble` |
-| 9 | `BindEndoscalar` | 36 | `BridgeHash` |
-| 10 to 36 | `EndoscalingStep(0..=26)` | 37 | `BridgeSPrime` |
-| 37 | `Preamble` | 38 | `BridgeInnerError` |
-| 38 | `InnerError` | 39 | `BridgeOuterError` |
-| 39 | `OuterError` | 40 | `BridgeAB` |
-| 40 | `Query` | 41 | `BridgeQuery` |
-| 41 | `Eval` | 42 | `BridgeF` |
-| 42 to 47 | `PointsBinding`, `PointsPreamble`, `PointsRegistryWx`, `PointsAb`, `PointsF`, `PointsWalk` | 43 | `BridgeEval` |
-| | | 44 | `ChallengeStage` |
+| 0–5 | Six scalar pages | 0–9 | Ten walk pages |
+| 6–13 | Eight walk pages | 10 | Collapse and batch evaluation |
+| 14–18 | Preamble, inner error, outer error, query, evaluation | 11–12 | Endoscalar and points stages |
+| 19–24 | Points binding, preamble, registry, AB, F, walk | 13–22 | Nine bridge stages and the challenge stage |
 
-A position in these orders is not a registry index. The two numberings agree on
-the native side, where the mask of each stage has the
-[index](#native-registry) that the stage's polynomial has here. They part on
-the nested side: `BridgePreamble` is at position $35$, and its mask is at index
-$36$ of the [nested registry](#nested-registry), behind the final mask of the
-`PointsStage`.
-
-A native circuit or stage appears under three names. A circuit is named after
-its module and a polynomial after its `RxIndex` variant. The registry entry of a
-stage is the entry of its mask.
-
-| Object | Name | Polynomial | Registry Entry |
-|---|---|---|---|
-| native circuit | `hashes_1`, `bind_challenges[k]` | `Hashes1`, `BindChallenges(k)` | `Hashes1Circuit` |
-| native stage | `preamble`, `points::BindingStage` | `Preamble`, `PointsBinding` | `PreambleStage`, `PointsBindingStage` |
-
-The nested circuits are written `EndoscalingStep(s)`, `Collapse` and `ComputeV`
-on every page, and a nested stage has one name.
+The scalar source order and the census cuts determine which operations share a page. Each profile's `RxIndex::all` enumerates the physical polynomials the child contributes to a proof.
 
 ## Native Registry {#native-registry}
 
-Each entry is a circuit or a [mask](registry.md#registry-kinds), and the steps
-are circuits. Each [mask](staging.md#masks) belongs to the
-[stage](stage_contents.md) that it is named after.
+| Standard registry indices | Entries |
+|---|---|
+| 0–13 | Six scalar and eight walk circuits |
+| 14–24 | Eleven stage masks, in rx order |
+| 25–28 | Final masks for inner error, outer error, evaluation and points walk |
+| 29–30 | Application stage mask and final mask |
+| 31–32 | Rerandomize and bootstrap steps |
+| $33+i$ | Application step $i$ |
 
-| Registry Index | Entry | Kind |
-|---|---|---|
-| 0 | `Hashes1Circuit` | circuit |
-| 1 | `Hashes2Circuit` | circuit |
-| 2 | `CollapseCircuit` | circuit |
-| 3 | `ComputeVCircuit` | circuit |
-| 4 to 7 | `BindChallengesCircuit(0..=3)` | circuit |
-| 8 | `BindBetaCircuit` | circuit |
-| 9 | `BindEndoscalarCircuit` | circuit |
-| 10 to 36 | `EndoscalingStep(0..=26)` | circuit |
-| 37 | `PreambleStage` | stage mask |
-| 38 | `InnerErrorStage` | stage mask |
-| 39 | `OuterErrorStage` | stage mask |
-| 40 | `QueryStage` | stage mask |
-| 41 | `EvalStage` | stage mask |
-| 42 | `PointsBindingStage` | stage mask |
-| 43 | `PointsPreambleStage` | stage mask |
-| 44 | `PointsRegistryWxStage` | stage mask |
-| 45 | `PointsAbStage` | stage mask |
-| 46 | `PointsFStage` | stage mask |
-| 47 | `PointsWalkStage` | stage mask |
-| 48 | `InnerErrorFinalStaged` | final mask |
-| 49 | `OuterErrorFinalStaged` | final mask |
-| 50 | `EvalFinalStaged` | final mask |
-| 51 | `PointsWalkFinalStaged` | final mask |
-| 52 | `PreambleFinalStaged` | final mask |
-| 53 | `ApplicationStage` | stage mask |
-| 54 | `ApplicationFinalStaged` | final mask |
-| 55 | `Rerandomize` | internal step |
-| 56 | `Bootstrap` | internal step |
-| $57 + i$ | application step $i$, for $i < K$ | application step |
-
-The domain has $64$ points for $K \le 7$ and $128$ points for $8 \le K \le 71$.
-A registry holds [at most $4n$ polynomials](registry.md#registry-domain), so
-$57 + K \le 4n$, and an application can register at most $4n - 57$ steps.
+The benchmark's three application steps give 36 entries and a 64-point domain.
 
 ## Nested Registry {#nested-registry}
 
-| Registry Index | Entry | Kind |
-|---|---|---|
-| 0 to 30 | `EndoscalingStep(0..=30)` | circuit |
-| 31 | `Collapse` | circuit |
-| 32 | `ComputeV` | circuit |
-| 33 | `EndoscalarStage` | stage mask |
-| 34 | `PointsStage` | stage mask |
-| 35 | `PointsFinalStaged` | final mask |
-| 36 | `BridgePreamble` | stage mask |
-| 37 | `BridgeHash` | stage mask |
-| 38 | `BridgeSPrime` | stage mask |
-| 39 | `BridgeInnerError` | stage mask |
-| 40 | `BridgeOuterError` | stage mask |
-| 41 | `BridgeAB` | stage mask |
-| 42 | `BridgeQuery` | stage mask |
-| 43 | `BridgeF` | stage mask |
-| 44 | `BridgeEval` | stage mask |
-| 45 | `ChallengeStage` | stage mask |
-| 46 | `ChallengeFinalStaged` | final mask |
+| Standard registry indices | Entries |
+|---|---|
+| 0–10 | Ten walk circuits and the scalar circuit |
+| 11–12 | Endoscalar and points stage masks |
+| 13 | Points final mask |
+| 14–23 | Nine bridge stage masks and the challenge stage mask |
+| 24 | Challenge final mask |
 
-The nested registry is the same for every application, and its domain has $64$
-points.
+The nested registry has a 32-point domain. Its final masks take registry slots and carry no child rx polynomial.
 
 ## Shape {#shape}
 
-Each [walk](walks.md) folds commitments to the opposite side's rx polynomials
-from both child proofs. An rx polynomial added by a point walk circuit
-therefore costs two endoscalings in the opposite walk, one per child.
+Each walk folds commitments to the other field's rx polynomials from both children. Adding one physical page therefore adds two points to the opposite walk. The two walk lengths must agree with the resulting numbers of child commitments.
 
-The table records the earlier layout with four endoscalings per step.
-
-| Quantity | Arithmetic | Value |
-|---|---|---|
-| native rx polynomials | $21 + 27$ | 48 |
-| points of the nested walk | $1 + 2 (48 + 4) + 11 + 6$ | 122 |
-| nested walk steps | $\lceil 121 / 4 \rceil$ | 31 |
-| nested rx polynomials | $31 + 14$ | 45 |
-| points of the native walk | $1 + 2 (45 + 4) + 9$ | 108 |
-| native walk steps | $\lceil 107 / 4 \rceil$ | 27 |
-| native claims, of $14 \cdot 7$ places | $2 + 1 + 2 \cdot 37 + 18$ | 95 |
-| nested claims, of $11 \cdot 8$ places | $2 + 2 \cdot 33 + 14$ | 82 |
-| native openings | $23 + 2 \cdot 48 + 55 + 6$ | 180 |
-| nested openings | $20 + 2 \cdot 45 + 47$ | 157 |
-
-In the two rx counts, $27$ and $31$ are the native and nested endoscaling steps,
-and $21$ and $14$ are the other polynomials of the [orders](#rx-order) above.
-The terms of the other sums are explained with the [walks](walks.md), the
-[claim lists](claims.md) and the [opening lists](batch.md). The places for
-claims are those that the [fold's grid](claims.md#randomizer) leaves beside the
-fuse's own randomizer.
-
-The walk of each side is sized by the batch of the other side. The nested walk
-has $122$ points because the native batch has $121$ polynomials beside $f$, and
-the native walk has $108$ because the nested batch has $107$.
-
-In the code Standard's counts are constants of the `internal::native` and
-`internal::nested` modules of `ragu_pcd`. The number of native endoscaling
-steps is pinned, and a compile-time assertion holds it to the size of the
-native walk. The nested counts are derived from the native ones. The tests of
-`internal` assert the claim counts, the index orders and the stage positions of
-[Stage Contents](stage_contents.md).
+| Standard, eight endoscalings per full page | Calculation | Count |
+|---|---|---:|
+| Native rx polynomials | 6 scalar pages + 8 walk pages + 11 stages | 25 |
+| Nested walk points | $1 + 2(25+4) + 11 + 6$ | 76 |
+| Nested walk pages | $\lceil(76-1)/8\rceil$ | 10 |
+| Nested rx polynomials | 10 walk pages + 1 scalar page + 12 stages | 23 |
+| Native walk points | $1 + 2(23+4) + 9$ | 64 |
+| Native walk pages | $\lceil(64-1)/8\rceil$ | 8 |
 
 ### Walk Convergence {#walk-convergence}
 

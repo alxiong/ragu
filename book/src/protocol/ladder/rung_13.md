@@ -6,7 +6,7 @@ tests.
 
 **Refinement.** Apply the Fiat-Shamir transformation. A
 [Poseidon sponge](../construction/cycle.md#transcript) over $\F_p$, initialized
-with the tag `ragu-pcd-v2`, absorbs one bridge commitment per
+with the tag `ragu-pcd-v3`, absorbs one bridge commitment per
 [round](../construction/protocol.md#rounds) and is squeezed for that round's
 challenges. Each bridge commitment is the nested commitment
 ([rung 11](rung_11.md)) of a stage holding the native commitments produced in

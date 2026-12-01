@@ -1719,7 +1719,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
     /// Traces internal circuit `circuit` and assembles its polynomial: the
     /// circuit's own, or its last page's in its place and the other pages'
     /// at their extension circuits. `witness` is asked for once, or twice
-    /// for a circuit in pages. As in [`Registrar::emit`], the paged
+    /// for a circuit in pages. During registration and proving, the paged
     /// branch is compiled only for a circuit its profile pages.
     ///
     /// # Errors

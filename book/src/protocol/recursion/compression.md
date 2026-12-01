@@ -27,11 +27,11 @@ each curve and the claims of its frontier.
   parameters supply them for the first `pasta::STAGE_REACH` gates after the
   system gate. At aggregator rank they lie within the table.
 - In the interactive protocol the verifier supplies each **Challenge**.
-  Ragu uses Fiat–Shamir with the tag `ragu-ipa-v2`. It requires each
+  Ragu uses Fiat–Shamir with the tag `ragu-ipa-v3`. It requires each
   squeeze to be below $2^{254}$ and lifts its low 143 bits into
   the active curve's scalar field. The same bits scale points on that curve
   by [endoscaling](../construction/cycle.md#endoscalars). The separate
-  [Fuse transcript](../construction/protocol.md#rounds) uses `ragu-pcd-v2`.
+  [Fuse transcript](../construction/protocol.md#rounds) uses `ragu-pcd-v3`.
   Its first eight native challenges are the raw squeezes. Their nested
   counterparts and both curves' $\beta$ are lifts.
 - Two protocols meet in this chapter, and a subscript tells them apart. A

@@ -132,11 +132,11 @@ the lift of a native one. The sponge has these operations.
 - A resume starts squeezing from a saved state, and the next squeezes return
   elements $0$, $1$, $2$, $3$ of that state.
 
-The transcript starts by absorbing the byte length of the tag `ragu-pcd-v2` and
+The transcript starts by absorbing the byte length of the tag `ragu-pcd-v3` and
 then the tag as one field element. The tag keeps protocols with different
 sequences of messages from sharing a sponge state:
 [compression](../recursion/compression.md) runs a transcript of its own, under
-the tag `ragu-ipa-v2`. A tag names a version of the protocol, not of a crate. It
+the tag `ragu-ipa-v3`. A tag names a version of the protocol, not of a crate. It
 changes whenever the transcript's schedule, an encoding, the derivation of a
 challenge or the meaning of a check changes incompatibly, and a proof made under
 one tag does not verify under another.
