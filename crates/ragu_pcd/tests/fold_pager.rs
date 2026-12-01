@@ -101,11 +101,32 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
     let compressed = app.compress(&parent, &mut rng)?;
     assert!(app.verify_compressed(&compressed)?);
 
+    let census = |pages| {
+        ragu_pcd::profile::paging::fold_census_with_sources::<
+            Profiled<Pasta, Aggregator<H>>,
+            AggregatorRank,
+            H,
+        >(
+            ragu_pcd::pasta::baked_aggregator(),
+            app.native_registry(),
+            app.nested_registry(),
+            pages,
+        )
+    };
+    let (candidate_native, candidate_nested) = census(None)?;
+    let load = std::time::Instant::now();
+    census(Some((&candidate_native, &candidate_nested)))?;
+    println!(
+        "aggregator width {H} fold registration {:?}",
+        load.elapsed()
+    );
     let context = Decompression::new(app, &mut rng)?;
     let aggregator = ApplicationBuilder::<Profiled<Pasta, Aggregator<H>>, AggregatorRank, H>::new()
         .register(Payload::<N>)?
         .finalize_with(ragu_pcd::pasta::baked_aggregator(), context)?;
     let (native, nested) = aggregator.fold_intervals();
+    assert_eq!(native, candidate_native);
+    assert_eq!(nested, candidate_nested);
     println!("aggregator width {H}, native {native:?}, nested {nested:?}");
     let node = aggregator.decompress(&mut rng, &compressed)?;
     assert_eq!(node.data(), &data);

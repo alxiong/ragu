@@ -1473,7 +1473,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
 pub fn fold_census<C: super::ProfiledCycle, R: Rank, const H: usize>(
     params: &C::Params,
 ) -> Result<(Vec<Interval>, Vec<Interval>)> {
-    census::<C, R, H>(params, Selection::Record, Selection::Record)
+    census::<C, R, H>(params, Selection::Record, Selection::Record, None, None)
 }
 
 /// Expand a proposed pair of page tables at this candidate's own recursive
@@ -1491,8 +1491,38 @@ pub fn check_fold_cut<C: super::ProfiledCycle, R: Rank, const H: usize>(
         params,
         Selection::Candidate(native.to_vec()),
         Selection::Candidate(nested.to_vec()),
+        None,
+        None,
     )
     .map(|_| ())
+}
+
+/// Record or load the fold of a profile whose online mesh refers to source
+/// registries. Tags and domain sizes come from the same registries the proof
+/// will open. Pass the recorded page ends to time one explicit load.
+///
+/// # Errors
+/// Propagates any invalid stage, page, mesh or public binding.
+#[cfg(feature = "test-utils")]
+pub fn fold_census_with_sources<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+    native: &Registry<'_, C::CircuitField, R>,
+    nested: &Registry<'_, C::ScalarField, R>,
+    pages: Option<(&[Interval], &[Interval])>,
+) -> Result<(Vec<Interval>, Vec<Interval>)> {
+    let (a, b) = pages.map_or((Selection::Record, Selection::Record), |(a, b)| {
+        (
+            Selection::Candidate(a.to_vec()),
+            Selection::Candidate(b.to_vec()),
+        )
+    });
+    census::<C, R, H>(
+        params,
+        a,
+        b,
+        Some((native.tag(), native.log2_domain())),
+        Some((nested.tag(), nested.log2_domain())),
+    )
 }
 
 #[cfg(feature = "test-utils")]
@@ -1500,19 +1530,28 @@ fn census<C: super::ProfiledCycle, R: Rank, const H: usize>(
     params: &C::Params,
     native: Selection,
     nested: Selection,
+    native_source: Option<(C::CircuitField, u32)>,
+    nested_source: Option<(C::ScalarField, u32)>,
 ) -> Result<(Vec<Interval>, Vec<Interval>)> {
+    let (native_tag, native_domain) = native_source.unzip();
+    let (nested_tag, nested_domain) = nested_source.unzip();
     let domain = native::total_circuit_counts::<C::Profile>(1).1;
     let (_, native) = native::register_all::<C, R, H>(
         RegistryBuilder::new(),
         params,
         domain,
         0,
-        None,
-        None,
+        native_tag,
+        native_domain,
         native,
     )?;
-    let (_, nested) =
-        nested::register_all::<C, R>(RegistryBuilder::new(), params, None, None, nested)?;
+    let (_, nested) = nested::register_all::<C, R>(
+        RegistryBuilder::new(),
+        params,
+        nested_tag,
+        nested_domain,
+        nested,
+    )?;
     Ok((native.intervals, nested.intervals))
 }
 
