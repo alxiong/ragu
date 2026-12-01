@@ -63,6 +63,22 @@ impl<F: Field> LinearExpression<u32, F> for Terms<F> {
     }
 }
 
+/// Operations of an invocation, in driver order. Indices identify the
+/// concrete occurrences in the recording, or the child call in this frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Operation {
+    Gate(usize),
+    Add(usize),
+    Row(usize),
+    Call(usize),
+}
+
+#[derive(Default)]
+struct Frame {
+    calls: Vec<Invocation>,
+    operations: Vec<Operation>,
+}
+
 /// One invocation of a routine by the circuit, as the walk passes through
 /// it.
 ///
@@ -81,6 +97,7 @@ impl<F: Field> LinearExpression<u32, F> for Terms<F> {
 /// its outputs.
 #[derive(Clone, Debug)]
 pub(super) struct Invocation {
+    pub(super) operations: Vec<Operation>,
     /// The gates the invocation allocates, those of the invocations
     /// within it included.
     pub(super) gates: Range<usize>,
@@ -88,9 +105,6 @@ pub(super) struct Invocation {
     /// input gadget gives its wires: each a virtual wire that holds the
     /// caller's wire alone.
     pub(super) inputs: Range<usize>,
-    /// The virtual wires made within the invocation, the names of the
-    /// invocations within it included.
-    pub(super) internal: Range<usize>,
     /// The caller's name for each wire of the invocation's output, in the
     /// order the output gadget gives its wires: each a virtual wire that
     /// holds the wire within the invocation alone.
@@ -203,6 +217,20 @@ impl<F: Field> Recording<F> {
         Ok(Self::raw_of(circuit)?.expanded())
     }
 
+    /// Record the public encoding through the same Write implementation that
+    /// orchestrate uses when it appends the public constraints.
+    pub(super) fn encoded<C: Circuit<F>>(circuit: &C) -> Result<Self> {
+        use ragu_primitives::GadgetExt;
+        let mut dr = Prober::new();
+        let (_, _, _, extra) = dr.gate(|| Ok((Coeff::Zero, Coeff::Zero, Coeff::Zero)))?;
+        dr.assign_extra(extra, || Ok(Coeff::Zero))?;
+        let output = circuit.witness(&mut dr, Empty)?.into_output();
+        let mut fields = Vec::new();
+        output.write(&mut dr, &mut fields)?;
+        dr.recording.raw_outputs = fields.iter().map(|field| *field.wire()).collect();
+        Ok(dr.recording)
+    }
+
     /// The recording with every constraint and every wire of the public
     /// output followed back to the gates' wires.
     pub(super) fn expanded(mut self) -> Self {
@@ -274,7 +302,7 @@ struct Prober<F> {
     recording: Recording<F>,
     /// For each routine the walk is within, outermost first, the
     /// invocations made within it so far.
-    open: Vec<Vec<Invocation>>,
+    open: Vec<Frame>,
 }
 
 impl<F: Field> Prober<F> {
@@ -332,7 +360,9 @@ impl<F: Field> DriverTypes for Prober<F> {
     ) -> Result<(u32, u32, u32, u32)> {
         let gate = u32::try_from(self.recording.num_gates).expect("gate indices fit a wire");
         assert!(gate < VIRTUAL / 4, "gate indices fit a wire");
-        if self.open.is_empty() {
+        if let Some(frame) = self.open.last_mut() {
+            frame.operations.push(Operation::Gate(gate as usize));
+        } else {
             self.recording.atoms.push(Atom::Gate(gate as usize));
         }
         self.recording.num_gates += 1;
@@ -356,12 +386,19 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         let index = u32::try_from(virtuals.len()).expect("virtual wires fit a wire name");
         assert!(index < VIRTUAL_LIMIT, "virtual wires fit a wire name");
         virtuals.push(lc(Terms::new()).terms);
+        if let Some(frame) = self.open.last_mut() {
+            frame.operations.push(Operation::Add(index as usize));
+        }
         self.recording.adds += 1;
         VIRTUAL | index
     }
 
     fn enforce_zero(&mut self, lc: impl Fn(Self::LCenforce) -> Self::LCenforce) -> Result<()> {
-        if self.open.is_empty() {
+        if let Some(frame) = self.open.last_mut() {
+            frame
+                .operations
+                .push(Operation::Row(self.recording.raw.len()));
+        } else {
             self.recording
                 .atoms
                 .push(Atom::Row(self.recording.raw.len()));
@@ -387,10 +424,10 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         let internal = recording.virtuals.len();
         let constraints = recording.raw.len();
 
-        self.open.push(Vec::new());
+        self.open.push(Frame::default());
         let output = Emulator::predict(&routine, &input)
             .and_then(|predicted| routine.execute(self, input, predicted.into_aux()));
-        let invocations = self.open.pop().expect("the invocation was opened");
+        let frame = self.open.pop().expect("the invocation was opened");
         let output = output?;
 
         let recording = &mut self.recording;
@@ -399,13 +436,16 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         let invocation = Invocation {
             gates: gates..recording.num_gates,
             inputs: inputs..internal,
-            internal: internal..outputs,
             outputs: outputs..recording.virtuals.len(),
             constraints: constraints..recording.raw.len(),
-            invocations,
+            invocations: frame.calls,
+            operations: frame.operations,
         };
         match self.open.last_mut() {
-            Some(within) => within.push(invocation),
+            Some(frame) => {
+                frame.operations.push(Operation::Call(frame.calls.len()));
+                frame.calls.push(invocation);
+            }
             None => {
                 recording
                     .atoms

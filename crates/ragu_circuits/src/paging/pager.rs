@@ -21,7 +21,7 @@ use udon::field::Field;
 
 use super::{
     Layout, ONE, PageReport, Pageable, Pages, PagingReport, Plan, Stages, VIRTUAL, diverged,
-    record::{Atom, Invocation, Recording, VIRTUAL_LIMIT},
+    record::{Atom, Invocation, Operation, Recording, VIRTUAL_LIMIT},
     refuse,
     replay::{Body, Program, Step, Terms},
 };
@@ -729,71 +729,42 @@ fn body<F: Field>(recording: &Recording<F>, invocation: &Invocation) -> Body<F> 
     }
 
     let mut steps = Vec::new();
-    // What the routine emits itself up to a call it makes, or to its end:
-    // its gates, then its virtual wires, then its constraints. Each names
-    // only what is emitted before it.
-    let (mut gate, mut added, mut constraint) = (
-        invocation.gates.start,
-        invocation.internal.start,
-        invocation.constraints.start,
-    );
-    let mut emit = |steps: &mut Vec<Step<F>>,
-                    renamed: &mut Vec<u32>,
-                    next: &mut u32,
-                    gates: &mut Vec<u32>,
-                    until: (usize, usize, usize),
-                    resume: (usize, usize, usize)| {
-        if until.0 > gate {
-            steps.push(Step::Gates(until.0 - gate));
-            for gate in gate..until.0 {
+    for operation in &invocation.operations {
+        match *operation {
+            Operation::Gate(gate) => {
                 gates[gate - invocation.gates.start] = own;
                 own += 1;
+                if let Some(Step::Gates(n)) = steps.last_mut() {
+                    *n += 1;
+                } else {
+                    steps.push(Step::Gates(1));
+                }
+            }
+            Operation::Add(index) => {
+                let terms = local(&recording.virtuals[index], invocation, &renamed, &gates);
+                steps.push(Step::Add(coeffs(terms)));
+                renamed[index - invocation.inputs.start] = VIRTUAL | next;
+                next += 1;
+            }
+            Operation::Row(index) => {
+                let terms = local(&recording.raw[index].1, invocation, &renamed, &gates);
+                steps.push(Step::EnforceZero(coeffs(terms)));
+            }
+            Operation::Call(index) => {
+                let child = &invocation.invocations[index];
+                let inputs = child
+                    .inputs
+                    .clone()
+                    .map(|name| local(&recording.virtuals[name], invocation, &renamed, &gates)[0].0)
+                    .collect();
+                steps.push(Step::Routine(Arc::new(body(recording, child)), inputs));
+                for name in child.outputs.clone() {
+                    renamed[name - invocation.inputs.start] = VIRTUAL | next;
+                    next += 1;
+                }
             }
         }
-        for added in added..until.1 {
-            let terms = local(&recording.virtuals[added], invocation, renamed, gates);
-            steps.push(Step::Add(coeffs(terms)));
-            renamed[added - invocation.inputs.start] = VIRTUAL | *next;
-            *next += 1;
-        }
-        for constraint in constraint..until.2 {
-            let terms = local(&recording.raw[constraint].1, invocation, renamed, gates);
-            steps.push(Step::EnforceZero(coeffs(terms)));
-        }
-        (gate, added, constraint) = resume;
-    };
-    for within in &invocation.invocations {
-        emit(
-            &mut steps,
-            &mut renamed,
-            &mut next,
-            &mut gates,
-            (
-                within.gates.start,
-                within.inputs.start,
-                within.constraints.start,
-            ),
-            (within.gates.end, within.outputs.end, within.constraints.end),
-        );
-        // The wires it is called on are the caller's, and what it gives
-        // are the next the caller names.
-        let inputs = within
-            .inputs
-            .clone()
-            .map(|name| local(&recording.virtuals[name], invocation, &renamed, &gates)[0].0)
-            .collect();
-        steps.push(Step::Routine(Arc::new(body(recording, within)), inputs));
-        for name in within.outputs.clone() {
-            renamed[name - invocation.inputs.start] = VIRTUAL | next;
-            next += 1;
-        }
     }
-    let end = (
-        invocation.gates.end,
-        invocation.internal.end,
-        invocation.constraints.end,
-    );
-    emit(&mut steps, &mut renamed, &mut next, &mut gates, end, end);
     let outputs = invocation
         .outputs
         .clone()

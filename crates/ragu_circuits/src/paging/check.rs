@@ -367,6 +367,13 @@ fn compare_call<F: Field>(
     slots: &BTreeMap<Symbol, Form<F>>,
     symbol: &impl Fn(u32) -> Result<Symbol>,
 ) -> Result<()> {
+    if a.operations
+        .iter()
+        .map(core::mem::discriminant)
+        .ne(b.operations.iter().map(core::mem::discriminant))
+    {
+        return refuse("a page changes a routine's operation order".into());
+    }
     if a.gates.len() != b.gates.len()
         || a.constraints.len() != b.constraints.len()
         || a.invocations.len() != b.invocations.len()
@@ -667,6 +674,66 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
     }
     for (a, b) in source.invocations.iter().zip(&emitted.invocations) {
         compare_call(&source, a, &emitted, b, &BTreeMap::new(), &symbol)?;
+    }
+    Ok(())
+}
+
+/// Verify public coordinates against committed stage slots in the emitted
+/// relation. A pair names the public field in Write order and a reservation
+/// index from `stage_wire_indices`. Each public coordinate must either be the
+/// stage wire itself or have an emitted equality to it.
+///
+/// # Errors
+///
+/// Returns an error for an incorrect schema width, a missing coordinate,
+/// or a coordinate whose binding row is absent.
+pub fn check_stage_bindings<F: Field, R: Rank, S: crate::staging::MultiStageCircuit<F, R>>(
+    circuit: &crate::staging::MultiStage<F, R, S>,
+    width: usize,
+    pairs: &[(usize, usize)],
+) -> Result<()> {
+    let recording = Recording::encoded(circuit)?;
+    if recording.raw_outputs.len() != width {
+        return refuse(format!(
+            "expected {width} public coordinates, found {}",
+            recording.raw_outputs.len()
+        ));
+    }
+    let mut required = BTreeMap::new();
+    let ranges = S::Last::gate_ranges();
+    let counts = S::Last::value_counts();
+    for &(field, slot) in pairs {
+        let Some(&encoded) = recording.raw_outputs.get(field) else {
+            return refuse(format!("unknown public coordinate {field}"));
+        };
+        let gate = 1 + slot / 2;
+        if !ranges
+            .iter()
+            .zip(&counts)
+            .any(|(range, &values)| range.contains(&gate) && slot - 2 * (range.start - 1) < values)
+        {
+            return refuse(format!("unreserved stage slot {slot}"));
+        }
+        let kind = if slot.is_multiple_of(2) { 0 } else { 3 };
+        let mut difference = Form::from_original(&recording.expand(vec![(encoded, F::ONE)]));
+        difference.add(Symbol::wire(gate, kind)?, -F::ONE);
+        if !difference.0.is_empty() {
+            required.insert(difference.definition_key(), (field, slot));
+        }
+    }
+    for (_, terms) in &recording.raw {
+        if required.is_empty() {
+            break;
+        }
+        let row = Form::from_original(&recording.expand(terms.clone()));
+        if required.keys().any(|k| k.len() == row.0.len()) {
+            required.remove(&row.definition_key());
+        }
+    }
+    if let Some((field, slot)) = required.values().next() {
+        return refuse(format!(
+            "public coordinate {field} lacks its equality to stage slot {slot}"
+        ));
     }
     Ok(())
 }
