@@ -233,6 +233,7 @@ mod check;
 mod page;
 mod pager;
 mod record;
+pub mod regular;
 mod replay;
 #[cfg(test)]
 mod tests;

@@ -226,6 +226,14 @@ pub trait Stage<F: Field, R: Rank> {
         Self::Parent::skip_gates() + Self::Parent::num_gates()
     }
 
+    /// Logical slot counts in root-to-terminal order. Unlike gate ranges,
+    /// these exclude the unused last lane of an odd-sized stage.
+    fn value_counts() -> alloc::vec::Vec<usize> {
+        let mut counts = Self::Parent::value_counts();
+        counts.push(Self::values());
+        counts
+    }
+
     /// The gates of this stage and of every stage before it, in gate
     /// order: each stage's `skip_gates()..skip_gates() + num_gates()`, the
     /// base case `()` contributing none. What a circuit with this stage as
@@ -266,6 +274,10 @@ impl<F: Field, R: Rank> Stage<F, R> for () {
 
     fn skip_gates() -> usize {
         1
+    }
+
+    fn value_counts() -> alloc::vec::Vec<usize> {
+        alloc::vec::Vec::new()
     }
 
     fn gate_ranges() -> alloc::vec::Vec<core::ops::Range<usize>>

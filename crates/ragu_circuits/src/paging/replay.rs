@@ -454,3 +454,31 @@ impl<F: Field> Program<F> {
             .collect()
     }
 }
+
+impl<F: Field> Program<F> {
+    /// Rewrite only page-scope names. A called routine has a private wire
+    /// space and receives the relocated wires through its ordered interface.
+    pub(super) fn map_wires(&mut self, mut map: impl FnMut(u32) -> Result<u32>) -> Result<()> {
+        for step in &mut self.steps {
+            match step {
+                Step::Gates(_) => {}
+                Step::Add(terms) | Step::EnforceZero(terms) => {
+                    for (wire, _) in terms {
+                        *wire = map(*wire)?;
+                    }
+                }
+                Step::Routine(_, inputs) => {
+                    for wire in inputs {
+                        *wire = map(*wire)?;
+                    }
+                }
+            }
+        }
+        for terms in &mut self.outputs {
+            for (wire, _) in terms {
+                *wire = map(*wire)?;
+            }
+        }
+        Ok(())
+    }
+}

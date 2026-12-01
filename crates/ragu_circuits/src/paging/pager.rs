@@ -1460,14 +1460,23 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         circuit: impl Into<Arc<MultiStage<F, R, S>>>,
         ends: &[usize],
     ) -> Result<super::Checked<F, R, S>> {
-        let circuit = circuit.into();
+        Self::pinned(circuit.into(), ends, R::blind_gate())
+    }
+
+    // A branched recipe uses this flat space only to name logical inputs and
+    // copies. Its physical rank budget is checked after placing the stages.
+    pub(super) fn pinned(
+        circuit: Arc<MultiStage<F, R, S>>,
+        ends: &[usize],
+        limit: usize,
+    ) -> Result<super::Checked<F, R, S>> {
         let stages = Stages::of::<F, R, S>().pages(ends.len());
         let recording = Recording::of(&*circuit)?;
         let owners = Owners::from_ends(&recording, stages.own_start(), ends)?;
         let layout = Layout {
             own_start: stages.own_start(),
             carry: stages.carry_gates(),
-            limit: R::blind_gate(),
+            limit,
             starts: owners.starts.clone(),
         };
         let placement = Placement::allocated(&recording, layout.own_start);

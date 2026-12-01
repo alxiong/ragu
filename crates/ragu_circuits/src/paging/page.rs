@@ -291,6 +291,7 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
     /// The last page, which carries the circuit's public output.
     pub(super) fn last(&self) -> MultiStage<F, R, LastPagedCircuit<F, R, S>> {
         MultiStage::new(LastPagedCircuit {
+            _last: PhantomData,
             circuit: self.circuit.clone(),
             plan: self.plan.clone(),
         })
@@ -439,14 +440,19 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Checked<F, R, S> {
 /// nothing else, so its $k(Y)$ is constant. Its witness
 /// is the values of the gates it holds, in the order it allocates them
 /// ([`Pages::capture`]).
-pub struct PagedCircuit<F: Field, R, S> {
-    plan: Arc<Plan<F>>,
-    index: usize,
-    _marker: PhantomData<fn() -> (R, S)>,
+pub struct PagedCircuit<F: Field, R, S: Pageable<F, R>, L = Carry<F, R, S>>
+where
+    R: Rank,
+{
+    pub(super) plan: Arc<Plan<F>>,
+    pub(super) index: usize,
+    pub(super) _marker: PhantomData<fn() -> (R, S, L)>,
 }
 
-impl<F: Field, R: Rank, S: Pageable<F, R>> MultiStageCircuit<F, R> for PagedCircuit<F, R, S> {
-    type Last = Carry<F, R, S>;
+impl<F: Field, R: Rank, S: Pageable<F, R>, L: super::Stage<F, R>> MultiStageCircuit<F, R>
+    for PagedCircuit<F, R, S, L>
+{
+    type Last = L;
     type Instance<'source> = ();
     type Witness<'source> = &'source [[F; 4]];
     type Output = Kind![F; @WithSuffix<'_, _, ()>];
@@ -486,13 +492,16 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> MultiStageCircuit<F, R> for PagedCirc
 /// The last paged circuit of its [`Pages`], with the circuit's public output:
 /// a multi-stage circuit over the circuit's stages and its carry stage, as
 /// the other pages are.
-pub struct LastPagedCircuit<F: Field, R: Rank, S: MultiStageCircuit<F, R>> {
-    circuit: Arc<MultiStage<F, R, S>>,
-    plan: Arc<Plan<F>>,
+pub struct LastPagedCircuit<F: Field, R: Rank, S: Pageable<F, R>, L = Carry<F, R, S>> {
+    pub(super) circuit: Arc<MultiStage<F, R, S>>,
+    pub(super) plan: Arc<Plan<F>>,
+    pub(super) _last: PhantomData<fn() -> L>,
 }
 
-impl<F: Field, R: Rank, S: Pageable<F, R>> MultiStageCircuit<F, R> for LastPagedCircuit<F, R, S> {
-    type Last = Carry<F, R, S>;
+impl<F: Field, R: Rank, S: Pageable<F, R>, L: super::Stage<F, R>> MultiStageCircuit<F, R>
+    for LastPagedCircuit<F, R, S, L>
+{
+    type Last = L;
     type Instance<'source> = S::Instance<'source>;
     type Witness<'source> = S::Witness<'source>;
     type Output = S::Output;

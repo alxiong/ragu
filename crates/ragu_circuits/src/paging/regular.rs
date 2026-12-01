@@ -1,0 +1,540 @@
+//! Pinned, source-order pages on a tree of committed stages.
+//!
+//! The recipe uses protocol stage roles as names. Registration checks them
+//! against the typed stage declarations. Page circuits and the lists of
+//! commitments for their claims come from the same checked paths.
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    format,
+    sync::Arc,
+    vec,
+    vec::Vec,
+};
+use core::{any::TypeId, marker::PhantomData};
+
+use ragu_core::{Error, Result};
+use udon::field::Field;
+
+use super::{
+    Captured, Checked, LastPagedCircuit, ONE, Pageable, PagedCircuit, Pages, Plan, VIRTUAL, refuse,
+};
+use crate::{
+    polynomials::Rank,
+    staging::{MultiStage, Stage},
+};
+
+/// Version of the recipe interpreter. A profile pins this with its tables.
+pub const VERSION: u16 = 1;
+
+/// Protocol commitment identity within this side of the fold.
+pub type StageId = u16;
+
+/// The parent is declared before its children. Siblings may occupy the same
+/// gate offsets in distinct polynomials.
+#[derive(Clone, Copy, Debug)]
+pub struct StageSpec {
+    /// The role of this stage polynomial.
+    pub id: StageId,
+    /// The preceding stage on any path to this stage.
+    pub parent: Option<StageId>,
+    /// The number of field values, excluding the odd slot's gate padding.
+    pub values: u32,
+}
+
+/// Consecutive slots of a source stage, identified by its index in the
+/// monolith's stage chain and its first logical slot.
+#[derive(Clone, Copy, Debug)]
+pub struct InputRun {
+    /// Stage in the source circuit.
+    pub source: u16,
+    /// First source slot.
+    pub first: u32,
+    /// Number of consecutive values.
+    pub count: u32,
+    /// Committed stage receiving the values.
+    pub stage: StageId,
+    /// First destination slot.
+    pub slot: u32,
+}
+
+/// The public instance supplied to this page's claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// The source circuit's ordered public instance.
+    Source,
+    /// The zero suffix and final ONE.
+    Suffix,
+}
+
+/// One consecutive interval of root operations.
+#[derive(Clone, Copy, Debug)]
+pub struct PageSpec {
+    /// Final non-page stage on the path this page loads.
+    pub terminal: StageId,
+    /// Exclusive end in the source atom stream.
+    pub end: u32,
+    /// Public target selected by the claim.
+    pub target: Target,
+}
+
+/// Override the common-ancestor host of a canonical carry. Carries are
+/// numbered in source occurrence order, including routine input reads.
+#[derive(Clone, Copy, Debug)]
+pub struct Route {
+    /// Canonical carry index.
+    pub carry: u32,
+    /// Ancestor of every page using the carry, including its producer.
+    pub stage: StageId,
+}
+
+/// Compact tables stored in a profile. Registration interprets exactly one cut.
+pub struct SidePlan<'a> {
+    /// Recipe format version.
+    pub version: u16,
+    /// Stage declarations in parent-first order.
+    pub stages: &'a [StageSpec],
+    /// Logical input homes.
+    pub inputs: &'a [InputRun],
+    /// Consecutive page ends.
+    pub pages: &'a [PageSpec],
+    /// Exceptional carry hosts.
+    pub routes: &'a [Route],
+}
+
+/// The protocol's typed stage for a commitment role, supplied independently
+/// of the recipe that chooses hosts and page boundaries.
+pub struct Declaration {
+    id: StageId,
+    stage: TypeId,
+    parent: TypeId,
+    values: usize,
+    first_gate: usize,
+}
+
+impl Declaration {
+    /// Use the same concrete stage that constructs the commitment and mask.
+    pub fn of<F: Field, R: Rank, S: Stage<F, R> + 'static>(id: StageId) -> Self
+    where
+        S::Parent: 'static,
+    {
+        Self {
+            id,
+            stage: TypeId::of::<S>(),
+            parent: TypeId::of::<S::Parent>(),
+            values: S::values(),
+            first_gate: S::skip_gates(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Cell(StageId, usize);
+
+struct Bank {
+    ty: TypeId,
+    path: Vec<StageId>,
+    first_gate: usize,
+    values: usize,
+    occupied: BTreeMap<usize, u32>,
+}
+
+impl Bank {
+    fn wire(&self, slot: usize) -> u32 {
+        4 * (self.first_gate + slot / 2) as u32 + if slot.is_multiple_of(2) { 0 } else { 3 }
+    }
+}
+
+fn invalid(reason: &'static str) -> Error {
+    Error::Initialization(reason.into())
+}
+
+fn banks<R: Rank>(
+    specs: &[StageSpec],
+    declarations: &[Declaration],
+) -> Result<BTreeMap<StageId, Bank>> {
+    let by_id: BTreeMap<_, _> = declarations.iter().map(|d| (d.id, d)).collect();
+    if by_id.len() != declarations.len() {
+        return refuse("duplicate protocol commitment role".into());
+    }
+    let mut banks = BTreeMap::<StageId, Bank>::new();
+    for spec in specs {
+        let decl = by_id
+            .get(&spec.id)
+            .ok_or_else(|| invalid("undeclared commitment role"))?;
+        let (mut path, parent_type, first_gate) = if let Some(parent) = spec.parent {
+            let parent = banks
+                .get(&parent)
+                .ok_or_else(|| invalid("stage parent must precede child"))?;
+            (
+                parent.path.clone(),
+                parent.ty,
+                parent.first_gate + parent.values.div_ceil(2),
+            )
+        } else {
+            (vec![], TypeId::of::<()>(), 1)
+        };
+        if parent_type != decl.parent
+            || first_gate != decl.first_gate
+            || spec.values as usize != decl.values
+            || first_gate
+                .checked_add(decl.values.div_ceil(2))
+                .is_none_or(|end| end > R::blind_gate() || end >= VIRTUAL as usize / 4)
+        {
+            return refuse(format!(
+                "stage {} disagrees with its typed layout or exceeds rank",
+                spec.id
+            ));
+        }
+        path.push(spec.id);
+        if banks
+            .insert(
+                spec.id,
+                Bank {
+                    ty: decl.stage,
+                    path,
+                    first_gate,
+                    values: decl.values,
+                    occupied: BTreeMap::new(),
+                },
+            )
+            .is_some()
+        {
+            return refuse(format!("duplicate stage role {}", spec.id));
+        }
+    }
+    Ok(banks)
+}
+
+/// The checked stage roles to load and the target to evaluate for a page.
+pub struct PageBinding {
+    stages: Vec<StageId>,
+    target: Target,
+}
+
+impl PageBinding {
+    /// The commitments in root-to-terminal order.
+    pub fn stages(&self) -> &[StageId] {
+        &self.stages
+    }
+    /// The instance expected by the page's actual output wrapper.
+    pub fn target(&self) -> Target {
+        self.target
+    }
+}
+
+/// The page circuit and its claim binding. Construction checks the emitted
+/// rows on the supplied typed stage path.
+pub struct BoundPage<'a, C> {
+    /// Circuit to register.
+    pub circuit: C,
+    /// Stage and public target roles for its recursive and terminal claims.
+    pub binding: &'a PageBinding,
+}
+
+struct Projection {
+    binding: PageBinding,
+    terminal: TypeId,
+    physical_first: usize,
+    /// Physical reserved wires to logical names for re-recording this page.
+    origins: BTreeMap<u32, u32>,
+}
+
+/// Expanded recipe. Source canonical inputs have one home, and each copy
+/// has one writer in a stage shared by its producer and all consumers.
+pub struct RegularPages<F: Field, R: Rank, S: Pageable<F, R>> {
+    logical: Checked<F, R, S>,
+    physical: Arc<Plan<F>>,
+    projections: Vec<Projection>,
+    banks: BTreeMap<StageId, Bank>,
+    carry_homes: Vec<Cell>,
+    input_homes: Vec<(usize, usize, Cell)>,
+}
+
+impl SidePlan<'_> {
+    /// Interpret one recipe against the recorded source. The returned accessors
+    /// check each typed page before handing it to the registry.
+    ///
+    /// # Errors
+    ///
+    /// Rejects invalid stages, intervals, source input aliases, inaccessible
+    /// reads, missing writers, exhausted hosts and invalid public targets.
+    pub fn expand<F: Field, R: Rank, S: Pageable<F, R>>(
+        &self,
+        circuit: impl Into<Arc<MultiStage<F, R, S>>>,
+        declarations: &[Declaration],
+    ) -> Result<RegularPages<F, R, S>> {
+        if self.version != VERSION || self.pages.is_empty() {
+            return refuse("unsupported or empty regular recipe".into());
+        }
+        let mut banks = banks::<R>(self.stages, declarations)?;
+        for (index, spec) in self.pages.iter().enumerate() {
+            if !banks.contains_key(&spec.terminal)
+                || (spec.target == Target::Source) != (index + 1 == self.pages.len())
+            {
+                return refuse(format!("invalid stage or public target on page {index}"));
+            }
+        }
+        let ends: Vec<_> = self.pages.iter().map(|page| page.end as usize).collect();
+        let logical = Pages::pinned(circuit.into(), &ends, VIRTUAL as usize / 4 - 1)?;
+        let pages = logical.pages();
+        let mut physical = (*pages.plan).clone();
+        let layout = &pages.layout;
+
+        let mut homes = BTreeMap::new();
+        let mut input_homes = Vec::new();
+        let capacities = S::Last::value_counts();
+        for run in self.inputs {
+            let source = run.source as usize;
+            let span = pages
+                .stages
+                .spans
+                .get(source)
+                .ok_or_else(|| invalid("unknown source stage"))?;
+            let bank = banks
+                .get_mut(&run.stage)
+                .ok_or_else(|| invalid("unknown input host"))?;
+            if run
+                .first
+                .checked_add(run.count)
+                .is_none_or(|end| end as usize > capacities[source])
+                || run
+                    .slot
+                    .checked_add(run.count)
+                    .is_none_or(|end| end as usize > bank.values)
+            {
+                return refuse("input run exceeds the source or destination stage".into());
+            }
+            for offset in 0..run.count as usize {
+                let i = run.first as usize + offset;
+                let wire =
+                    4 * (span.start + i / 2) as u32 + if i.is_multiple_of(2) { 0 } else { 3 };
+                let cell = Cell(run.stage, run.slot as usize + offset);
+                if homes.insert(wire, cell).is_some()
+                    || bank.occupied.insert(cell.1, wire).is_some()
+                {
+                    return refuse("overlapping input runs".into());
+                }
+                input_homes.push((source, i, cell));
+            }
+        }
+
+        // Include the defining row as a use. A host must be visible to the
+        // writer even if every consumer is on the other branch.
+        let mut readers = vec![BTreeSet::new(); physical.slots.len()];
+        for (index, program) in physical.programs.iter_mut().enumerate() {
+            program.map_wires(|wire| {
+                let gate = (wire / 4) as usize;
+                if layout.carry.contains(&gate) {
+                    let slot = 2 * (gate - layout.carry.start) + usize::from(wire % 4 == 3);
+                    readers
+                        .get_mut(slot)
+                        .ok_or_else(|| invalid("read of undefined carry"))?
+                        .insert(index);
+                }
+                Ok(wire)
+            })?;
+        }
+        let mut overrides = BTreeMap::new();
+        for route in self.routes {
+            if route.carry as usize >= readers.len()
+                || overrides
+                    .insert(route.carry as usize, route.stage)
+                    .is_some()
+            {
+                return refuse("unknown or repeated carry override".into());
+            }
+        }
+        let mut next = BTreeMap::new();
+        let mut carry_homes = Vec::new();
+        for (slot, readers) in readers.iter().enumerate() {
+            let mut paths = readers
+                .iter()
+                .map(|&p| banks[&self.pages[p].terminal].path.as_slice());
+            let mut common = paths
+                .next()
+                .ok_or_else(|| invalid("unused carry definition"))?;
+            for path in paths {
+                common = &common[..common.iter().zip(path).take_while(|(a, b)| a == b).count()];
+            }
+            let &id = overrides
+                .get(&slot)
+                .or_else(|| common.last())
+                .filter(|id| common.contains(id))
+                .ok_or_else(|| invalid("no common carry host for the producer and readers"))?;
+            let bank = banks.get_mut(&id).expect("common stage");
+            let free = next.entry(id).or_insert(0usize);
+            while bank.occupied.contains_key(free) {
+                *free += 1;
+            }
+            if *free >= bank.values {
+                return refuse(format!("stage {id} has no slot for carry {slot}"));
+            }
+            let wire = 4 * (layout.carry.start + slot / 2) as u32
+                + if slot.is_multiple_of(2) { 0 } else { 3 };
+            let cell = Cell(id, *free);
+            bank.occupied.insert(*free, wire);
+            homes.insert(wire, cell);
+            carry_homes.push(cell);
+            *free += 1;
+        }
+
+        let mut projections = Vec::with_capacity(self.pages.len());
+        for (spec, program) in self.pages.iter().zip(&mut physical.programs) {
+            let terminal = &banks[&spec.terminal];
+            let physical_first = terminal.first_gate + terminal.values.div_ceil(2);
+            if physical_first + program.gates() > R::blind_gate() {
+                return refuse(format!(
+                    "page ending at atom {} exceeds its gate budget",
+                    spec.end
+                ));
+            }
+            let path = &terminal.path;
+            program.map_wires(|wire| {
+                if wire == ONE || wire & VIRTUAL != 0 {
+                    return Ok(wire);
+                }
+                let gate = (wire / 4) as usize;
+                if gate >= layout.carry.end {
+                    return Ok(4 * (physical_first + gate - layout.carry.end) as u32 + wire % 4);
+                }
+                let cell = homes
+                    .get(&wire)
+                    .filter(|cell| path.contains(&cell.0))
+                    .ok_or_else(|| invalid("page reads an unplaced input or a sibling stage"))?;
+                Ok(banks[&cell.0].wire(cell.1))
+            })?;
+            let origins = path
+                .iter()
+                .flat_map(|id| {
+                    let bank = &banks[id];
+                    bank.occupied
+                        .iter()
+                        .map(|(&slot, &wire)| (bank.wire(slot), wire))
+                })
+                .collect();
+            projections.push(Projection {
+                binding: PageBinding {
+                    stages: path.clone(),
+                    target: spec.target,
+                },
+                terminal: terminal.ty,
+                physical_first,
+                origins,
+            });
+        }
+        Ok(RegularPages {
+            logical,
+            physical: Arc::new(physical),
+            projections,
+            banks,
+            carry_homes,
+            input_homes,
+        })
+    }
+}
+
+impl<F: Field, R: Rank, S: Pageable<F, R>> RegularPages<F, R, S> {
+    /// The assignments of fresh source gates and canonical carry expressions.
+    ///
+    /// # Errors
+    /// Propagates source witness or capture errors.
+    pub fn capture(&self, witness: S::Witness<'_>) -> Result<Captured<F>> {
+        self.logical.pages().capture(witness)
+    }
+
+    /// Fill a particular stage from authenticated source stage values (in
+    /// source stage order) and the carries computed during source execution.
+    /// Unobserved capacity is filled with zero.
+    ///
+    /// # Errors
+    /// Reports missing input or carry values and unknown stages.
+    pub fn stage_values(&self, stage: StageId, inputs: &[&[F]], carries: &[F]) -> Result<Vec<F>> {
+        let bank = self
+            .banks
+            .get(&stage)
+            .ok_or_else(|| invalid("unknown stage"))?;
+        let mut values = vec![F::ZERO; bank.values];
+        for &(source, i, cell) in &self.input_homes {
+            if cell.0 == stage {
+                values[cell.1] = *inputs
+                    .get(source)
+                    .and_then(|source| source.get(i))
+                    .ok_or_else(|| invalid("missing source input"))?;
+            }
+        }
+        for (i, cell) in self.carry_homes.iter().enumerate() {
+            if cell.0 == stage {
+                values[cell.1] = *carries
+                    .get(i)
+                    .ok_or_else(|| invalid("missing carry value"))?;
+            }
+        }
+        Ok(values)
+    }
+
+    fn projection<L: Stage<F, R> + 'static>(
+        &self,
+        index: usize,
+        target: Target,
+    ) -> Result<&Projection> {
+        self.projections
+            .get(index)
+            .filter(|p| p.terminal == TypeId::of::<L>() && p.binding.target == target)
+            .ok_or_else(|| invalid("registered page terminal or target differs from the recipe"))
+    }
+
+    /// Construct and check a page with the zero-suffix target.
+    ///
+    /// # Errors
+    /// Rejects a mismatched page, stage declaration, relation or rank budget.
+    pub fn page<L: Stage<F, R> + 'static>(
+        &self,
+        index: usize,
+    ) -> Result<BoundPage<'_, MultiStage<F, R, PagedCircuit<F, R, S, L>>>> {
+        let projection = self.projection::<L>(index, Target::Suffix)?;
+        let circuit = MultiStage::new(PagedCircuit {
+            plan: self.physical.clone(),
+            index,
+            _marker: PhantomData,
+        });
+        super::check::relocated::<F, R, _, _>(
+            &self.logical.page(index),
+            &circuit,
+            self.logical.pages().layout.carry.end,
+            projection.physical_first,
+            &projection.origins,
+        )?;
+        Ok(BoundPage {
+            circuit,
+            binding: &projection.binding,
+        })
+    }
+
+    /// Construct and check the page carrying the source's actual output wrapper.
+    ///
+    /// # Errors
+    /// Rejects a mismatched terminal, relation, ordered output or rank budget.
+    pub fn last<L: Stage<F, R> + 'static>(
+        &self,
+    ) -> Result<BoundPage<'_, MultiStage<F, R, LastPagedCircuit<F, R, S, L>>>> {
+        let index = self.projections.len() - 1;
+        let projection = self.projection::<L>(index, Target::Source)?;
+        let circuit = MultiStage::new(LastPagedCircuit {
+            plan: self.physical.clone(),
+            circuit: self.logical.pages().circuit.clone(),
+            _last: PhantomData,
+        });
+        super::check::relocated::<F, R, _, _>(
+            &self.logical.last(),
+            &circuit,
+            self.logical.pages().layout.carry.end,
+            projection.physical_first,
+            &projection.origins,
+        )?;
+        Ok(BoundPage {
+            circuit,
+            binding: &projection.binding,
+        })
+    }
+}

@@ -469,7 +469,7 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(
         let (gates, constraints) = (recording.num_gates, &recording.constraints);
         let page_body = layout.carry.end + plan.programs[page].gates();
         if owners.is_some() {
-            if gates > R::blind_gate() || constraints.len() >= R::num_coeffs() {
+            if gates > plan.limit || constraints.len() >= R::num_coeffs() {
                 return refuse(format!(
                     "page {page} exceeds the registered gate or row budget"
                 ));
@@ -622,4 +622,51 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(
     // the circuit's by now, whatever routine emits it.
     check_routines(paged)?;
     Ok(ends_in_zero)
+}
+
+/// Re-record the actual typed page, including the public output wrapper.
+/// Physical slot identity comes from its declared path. A missing mapping
+/// denotes inaccessible storage, including unread stage padding.
+pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
+    logical: &A,
+    physical: &B,
+    logical_first: usize,
+    physical_first: usize,
+    origins: &BTreeMap<u32, u32>,
+) -> Result<()> {
+    let source = Recording::whole_of(logical)?;
+    let emitted = Recording::whole_of(physical)?;
+    if source.num_gates.checked_sub(logical_first) != emitted.num_gates.checked_sub(physical_first)
+        || source.constraints.len() != emitted.constraints.len()
+        || emitted.num_gates > R::blind_gate()
+        || emitted.constraints.len() >= R::num_coeffs()
+    {
+        return refuse("relocated page has an invalid gate or row count".into());
+    }
+    let symbol = |wire| {
+        let gate = (wire / 4) as usize;
+        if gate == 0 {
+            return Ok(Symbol::original(wire));
+        }
+        if gate >= physical_first {
+            return Symbol::wire(logical_first + gate - physical_first, wire % 4);
+        }
+        origins
+            .get(&wire)
+            .copied()
+            .map(Symbol::original)
+            .ok_or_else(|| Error::Initialization("page uses an unbound stage slot".into()))
+    };
+    for ((_, a), (_, b)) in source.constraints.iter().zip(&emitted.constraints) {
+        if Form::from_original(a).key() != Form::from_page(b, symbol)?.key() {
+            return refuse("relocation changes an emitted row or public field".into());
+        }
+    }
+    if source.invocations.len() != emitted.invocations.len() {
+        return refuse("relocation changes the invocation count".into());
+    }
+    for (a, b) in source.invocations.iter().zip(&emitted.invocations) {
+        compare_call(&source, a, &emitted, b, &BTreeMap::new(), &symbol)?;
+    }
+    Ok(())
 }

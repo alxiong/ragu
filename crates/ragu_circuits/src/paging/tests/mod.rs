@@ -2144,3 +2144,66 @@ fn pinned_atom_ends_keep_nested_calls_and_root_rows_on_their_owner() -> Result<(
     assert!(checked.pages().report().slots > 0);
     Ok(())
 }
+
+#[test]
+fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result<()> {
+    use regular::{Declaration, PageSpec, Route, SidePlan, StageSpec, Target, VERSION};
+    type Root = CarryStage<Fp, R, (), ConstLen<8>>;
+    type Left = CarryStage<Fp, R, Root, ConstLen<1>>;
+    type Right = CarryStage<Fp, R, Root, ConstLen<2>>;
+    let declarations = [
+        Declaration::of::<Fp, R, Root>(0),
+        Declaration::of::<Fp, R, Left>(1),
+        Declaration::of::<Fp, R, Right>(2),
+    ];
+    let stages = [
+        StageSpec {
+            id: 0,
+            parent: None,
+            values: 8,
+        },
+        StageSpec {
+            id: 1,
+            parent: Some(0),
+            values: 1,
+        },
+        StageSpec {
+            id: 2,
+            parent: Some(0),
+            values: 2,
+        },
+    ];
+    let pages = [
+        PageSpec {
+            terminal: 1,
+            end: 4,
+            target: Target::Suffix,
+        },
+        PageSpec {
+            terminal: 2,
+            end: 12,
+            target: Target::Source,
+        },
+    ];
+    let mut recipe = SidePlan {
+        version: VERSION,
+        stages: &stages,
+        inputs: &[],
+        pages: &pages,
+        routes: &[],
+    };
+    let regular = recipe.expand(flat(Summed), &declarations)?;
+    assert_eq!(regular.page::<Left>(0)?.binding.stages(), &[0, 1]);
+    assert_eq!(regular.last::<Right>()?.binding.stages(), &[0, 2]);
+    assert!(regular.last::<Left>().is_err());
+    let captured = regular.capture(())?;
+    assert_eq!(captured.carry.len(), 1);
+    let arbitrary = Fp::from(17);
+    let root = regular.stage_values(0, &[], &[arbitrary])?;
+    assert_eq!(root[0], arbitrary);
+    assert_eq!(root[1..], [Fp::ZERO; 7]);
+    assert_eq!(regular.stage_values(2, &[], &[])?, [Fp::ZERO; 2]);
+    recipe.routes = &[Route { carry: 0, stage: 1 }];
+    assert!(recipe.expand(flat(Summed), &declarations).is_err());
+    Ok(())
+}
