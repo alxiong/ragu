@@ -339,12 +339,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         >,
         builder: &mut ProofBuilder<'_, C, R, B>,
     ) -> Result<()> {
-        let rx = native::stages::outer_error::Stage::<
-            C,
-            R,
-            HEADER_SIZE,
-            native::RevdotParameters<C::Profile>,
-        >::rx(Blind::random(rng), native_outer_error_witness)?;
+        let rx = native::fold::inputs::Outer::<C, R, HEADER_SIZE>::commit::<C::Profile, _, R>(
+            Blind::random(rng),
+            native_outer_error_witness,
+        )?;
 
         builder.set_native_outer_error_rx(rx);
 

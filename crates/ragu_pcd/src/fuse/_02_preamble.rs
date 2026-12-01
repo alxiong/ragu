@@ -75,7 +75,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             builder.bridge_hash_commitment(),
         )?;
 
-        let rx = native::stages::preamble::Stage::<C, R, HEADER_SIZE>::rx(
+        let rx = native::fold::inputs::Preamble::<C, R, HEADER_SIZE>::commit::<C::Profile, _, R>(
             Blind::random(rng),
             &preamble_witness,
         )?;

@@ -416,10 +416,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
     /// The native mesh claim: see
     /// [`verify_uncompressed`](Self::verify_uncompressed).
     fn native_mesh_claim(&self, proof: &Proof<C, R>) -> Result<bool> {
-        use native_internal::{InternalCircuitIndex, RxIndex, stages};
-        type Preamble<C, R, const H: usize> = stages::preamble::Stage<C, R, H>;
-        type Query<C, R, const H: usize> = stages::query::Stage<C, R, H>;
-        type Eval<C, R, const H: usize> = stages::eval::Stage<C, R, H>;
+        use native_internal::{InternalCircuitIndex, RxIndex};
+        type Preamble<C, R, const H: usize> = native_internal::fold::inputs::Preamble<C, R, H>;
+        type Query<C, R, const H: usize> = native_internal::fold::inputs::Query<C, R, H>;
+        type Eval<C, R, const H: usize> = native_internal::fold::inputs::Eval<C, R, H>;
 
         let registry = &self.native_registry;
         let (w, x, y, u) = (proof.w(), proof.x(), proof.y(), proof.u());
@@ -429,7 +429,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
         // circuit id is the proof's: the root's `hashes_1` claim binds the
         // preamble's copy to it.
         let preamble = StageReader::<C::CircuitField, R>::new(&proof[RxIndex::Preamble]);
-        let child = stage_wire_indices::<_, R, Preamble<C, R, HEADER_SIZE>>(|out| {
+        let child = Preamble::<C, R, HEADER_SIZE>::indices::<C::Profile, _, R>(|out| {
             let mut wires = Vec::new();
             for child in [&out.left, &out.right] {
                 wires.extend(wires_of(&child.unified.x)?);
@@ -444,7 +444,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
         // The query stage's registry values.
         let query = StageReader::<C::CircuitField, R>::new(&proof[RxIndex::Query]);
         let mut fixed = Vec::new();
-        let claimed = stage_wire_indices::<_, R, Query<C, R, HEADER_SIZE>>(|out| {
+        let claimed = Query::<C, R, HEADER_SIZE>::indices::<C::Profile, _, R>(|out| {
             fixed = wires_of(&out.fixed_registry)?;
             let mut wires = wires_of(&out.registry_wxy)?;
             wires.extend(wires_of(&out.registry_xy_at_circuit_id)?);
@@ -476,7 +476,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
 
         // The eval stage's current-step evaluations at u.
         let eval = StageReader::<C::CircuitField, R>::new(&proof[RxIndex::Eval]);
-        let current = stage_wire_indices::<_, R, Eval<C, R, HEADER_SIZE>>(|out| {
+        let current = Eval::<C, R, HEADER_SIZE>::indices::<C::Profile, _, R>(|out| {
             let e = &out.evaluations;
             let mut wires = Vec::new();
             for element in [

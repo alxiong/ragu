@@ -175,6 +175,14 @@ where
                     processor.internal_circuit_claim(id, rxs.into_iter());
                 }
             }
+            EndoscalingStep(step) if P::FOLD_PAGES.is_some() => {
+                for rxs in per_proof(
+                    source,
+                    once(RxIndex::EndoscalingStep(step)).chain(RxIndex::STAGES),
+                ) {
+                    processor.internal_circuit_claim(id, rxs.into_iter());
+                }
+            }
             EndoscalingStep(step) => {
                 for ((step_rx, endo_rx), pts_rx) in source
                     .rx(Rx(RxIndex::EndoscalingStep(step)))

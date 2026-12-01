@@ -382,6 +382,13 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
 
         let endoscalar_rx =
             <EndoscalarStage as StageExt<C::ScalarField, R>>::rx(endoscalar_alpha, beta_endo)?;
+        if C::Profile::FOLD_PAGES.is_some() {
+            builder.set_nested_endoscalar_rx(endoscalar_rx);
+            return Ok((
+                *witness.interstitials.last().expect("walk endpoint"),
+                witness,
+            ));
+        }
         let points_rx = <PointsStage<C::HostCurve, C::Profile> as StageExt<C::ScalarField, R>>::rx(
             points_alpha,
             &witness,
@@ -477,6 +484,9 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             >::new(beta_endo, &inputs.walk()),
         );
 
+        if C::Profile::FOLD_PAGES.is_some() {
+            return Ok((walk.p(), walk));
+        }
         let walk_rx = <WalkStage<C::NestedCurve, C::Profile> as StageExt<C::CircuitField, R>>::rx(
             Blind::random(rng),
             &walk,

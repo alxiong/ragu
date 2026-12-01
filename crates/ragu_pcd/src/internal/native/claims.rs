@@ -222,6 +222,22 @@ pub(crate) fn loaded<P: Profile>(circuit: paging::Circuit) -> Vec<RxIndex> {
 /// Union of actual stage reads in a physical fold claim. The order of the
 /// sum is deterministic and the terminal's mask constrains its own trace.
 pub(crate) fn physical_reads<P: Profile>(page: paging::Circuit) -> Vec<RxIndex> {
+    if P::FOLD_PAGES.is_some() {
+        use RxIndex::*;
+        return alloc::vec![
+            PointsBinding,
+            PointsPreamble,
+            PointsRegistryWx,
+            PointsAb,
+            PointsF,
+            Preamble,
+            OuterError,
+            InnerError,
+            Query,
+            Eval,
+            PointsWalk
+        ];
+    }
     let sources = page.sources::<P>();
     if sources.len() <= 1 {
         return loaded::<P>(page);

@@ -165,6 +165,22 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             .set_nested_extension_circuit_rxs(vec![ones_nested.clone(); extension.circuits.len()]);
         builder.set_nested_extension_stage_rxs(vec![ones_nested.clone(); extension.stages]);
 
+        if C::Profile::FOLD_PAGES.is_some() {
+            // Bootstrap has no child relation to prove. Fill its page and
+            // carry slots before computing the two dummy batch commitments.
+            builder.set_native_endoscaling_step_rxs(vec![
+                ones_host.clone();
+                crate::profile::Shape::of::<C::Profile>()
+                    .native_steps
+            ]);
+            builder.set_nested_endoscaling_step_rxs(vec![
+                ones_nested.clone();
+                crate::profile::Shape::of::<C::Profile>()
+                    .nested_steps
+            ]);
+            builder.set_native_points_walk_rx(ones_host.clone());
+            builder.set_nested_points_rx(ones_nested.clone());
+        }
         // Native rx polynomials (all trivial ones)
         builder.set_native_preamble_rx(ones_host.clone());
         builder.set_native_inner_error_rx(ones_host.clone());

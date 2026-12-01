@@ -89,7 +89,13 @@ impl<'dr, D: Driver<'dr>> NativeKySource for NativeTargets<'dr, D> {
     fn compute_v_bridge_ky(&self) -> impl Iterator<Item = Self::Ky> {
         // The standard profile has no online batch to export for, so the
         // `compute_v` circuit's instance is the unified one.
-        once(self.unified.clone())
+        once(
+            if <crate::profile::Standard as crate::profile::Profile>::FOLD_PAGES.is_some() {
+                self.unified_bridge.clone()
+            } else {
+                self.unified.clone()
+            },
+        )
     }
 
     fn unified_ky(&self) -> impl Iterator<Item = Self::Ky> + Clone {
@@ -198,7 +204,7 @@ where
 pub(crate) fn native_binding_degrees<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>()
 -> Result<[Vec<usize>; 5]> {
     Ok([
-        degrees::<_, R, NativePreamble<C, R, HEADER_SIZE>>(|out| {
+        NativePreamble::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let mut wires = Vec::new();
             for child in [&out.left, &out.right] {
                 wires.extend(wires_of(&child.unified.x)?);
@@ -206,7 +212,7 @@ pub(crate) fn native_binding_degrees<C: ProfiledCycle, R: Rank, const HEADER_SIZ
             }
             Ok(wires)
         })?,
-        degrees::<_, R, NativeQuery<C, R, HEADER_SIZE>>(|out| {
+        NativeQuery::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let mut wires = wires_of(&out.fixed_registry)?;
             wires.extend(wires_of(&out.registry_wxy)?);
             wires.extend(wires_of(&out.registry_xy_at_circuit_id)?);
@@ -216,7 +222,7 @@ pub(crate) fn native_binding_degrees<C: ProfiledCycle, R: Rank, const HEADER_SIZ
             }
             Ok(wires)
         })?,
-        degrees::<_, R, NativeEval<C, R, HEADER_SIZE>>(|out| {
+        NativeEval::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let e = &out.evaluations;
             let mut wires = Vec::new();
             for element in [

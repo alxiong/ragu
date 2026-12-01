@@ -109,7 +109,12 @@ const _: () = assert!(
 /// [`Shape`] solves that cycle to its fixed point, and this is the walk over
 /// the batch that fixed point gives. The standard profile's is
 /// [`NUM_ENDOSCALING_STEPS`].
-pub type NumSteps<P> = endoscalar::NumStepsLen<NumPoints<P>, Endoscalings<P>>;
+pub struct NumSteps<P: Profile>(core::marker::PhantomData<P>);
+impl<P: Profile> Len for NumSteps<P> {
+    fn len() -> usize {
+        Shape::of::<P>().native_steps
+    }
+}
 
 /// Length type for the circuits of the profile's native extension.
 pub struct NumExtensionCircuits<P: Profile>(core::marker::PhantomData<P>);
@@ -284,6 +289,7 @@ pub mod circuits {
 
 pub mod claims;
 pub(crate) mod fold;
+pub(crate) mod legacy_fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -1077,24 +1083,72 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::native_extension_pages::<C::Base, R, HEADER_SIZE>(params)?)?;
-    // The walk's steps are each a circuit of its own to page: they are
-    // cut together here, and found cut where they are registered.
-    pages.warm(
-        InternalCircuitIndex::all::<C::Profile>()
-            .into_iter()
-            .filter_map(|id| match id {
-                InternalCircuitIndex::EndoscalingStep(step) => Some(
-                    circuits::endoscaling_step::Circuit::<C, R>::new(step as usize),
-                ),
-                _ => None,
-            })
-            .collect(),
-    );
-    let relation = fold::record::<C, R, HEADER_SIZE>(&mut pages, params, log2_circuits, selection)?;
-    registry = relation.register::<C::Profile>(registry)?;
+    if let Some(counts) = C::Profile::FOLD_PAGES {
+        let source = ragu_circuits::staging::MultiStage::new(<fold::Relation<
+            '_,
+            C,
+            R,
+            HEADER_SIZE,
+            paging::CarrySlots<C::Profile, 0>,
+        >>::new(params, log2_circuits));
+        fold::check(&source)?;
+        registry = pages.register_monolith(registry, source, counts[0])?;
+    } else {
+        // The walk's steps are each a circuit of its own to page: they are
+        // cut together here, and found cut where they are registered.
+        pages.warm(
+            InternalCircuitIndex::all::<C::Profile>()
+                .into_iter()
+                .filter_map(|id| match id {
+                    InternalCircuitIndex::EndoscalingStep(step) => Some(
+                        circuits::endoscaling_step::Circuit::<C, R>::new(step as usize),
+                    ),
+                    _ => None,
+                })
+                .collect(),
+        );
+        let relation =
+            legacy_fold::record::<C, R, HEADER_SIZE>(&mut pages, params, log2_circuits, selection)?;
+        registry = relation.register::<C::Profile>(registry)?;
+    }
     for id in InternalCircuitIndex::all::<C::Profile>() {
         use InternalCircuitIndex::*;
         registry = match id {
+            PreambleStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(fold::inputs::Preamble::<C, R, HEADER_SIZE>::stage_mask()?)
+            }
+            OuterErrorStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(fold::inputs::Outer::<C, R, HEADER_SIZE>::stage_mask()?)
+            }
+            InnerErrorStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(fold::inputs::Inner::<C, R, HEADER_SIZE>::stage_mask()?)
+            }
+            QueryStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(fold::inputs::Query::<C, R, HEADER_SIZE>::stage_mask()?)
+            }
+            EvalStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(fold::inputs::Eval::<C, R, HEADER_SIZE>::stage_mask()?)
+            }
+            PointsWalkStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(<ragu_circuits::paging::Carry<
+                    C::CircuitField,
+                    R,
+                    fold::Relation<'_, C, R, HEADER_SIZE, paging::CarrySlots<C::Profile, 0>>,
+                > as StageExt<_, R>>::stage_mask()?)
+            }
+            InnerErrorFinalStaged
+            | OuterErrorFinalStaged
+            | EvalFinalStaged
+            | PreambleFinalStaged
+            | PointsWalkFinalStaged
+                if C::Profile::FOLD_PAGES.is_some() =>
+            {
+                registry.register_mask(<ragu_circuits::paging::Carry<
+                    C::CircuitField,
+                    R,
+                    fold::Relation<'_, C, R, HEADER_SIZE, paging::CarrySlots<C::Profile, 0>>,
+                > as StageExt<_, R>>::final_mask()?)
+            }
             ExtensionCircuit(k) => {
                 use crate::profile::online::stages::{self as extension, Native};
                 let (registry, registration) = if pages.is_page(k) {

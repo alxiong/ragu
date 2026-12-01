@@ -79,58 +79,6 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         // Every circuit is traced through the pager, which traces it whole
         // or, for a profile that pages it, once for each of its pages.
         let mut pages = builder.take_native_pages(&self.native_plans);
-        let unified = pages.scalar(
-            native::circuits::hashes_1::Circuit::<
-                C,
-                R,
-                HEADER_SIZE,
-                native::RevdotParameters<C::Profile>,
-            >::new(
-                self.params,
-                total_circuit_counts::<C::Profile>(self.num_application_steps).1,
-            ),
-            &self.native_registry,
-            || native::circuits::hashes_1::Witness {
-                unified: unified.duplicate(),
-                preamble_witness,
-                outer_error_witness: native_outer_error_witness,
-            },
-            &mut *rng,
-        )?;
-
-        let unified = pages.scalar(
-            native::circuits::hashes_2::Circuit::<
-                C,
-                R,
-                HEADER_SIZE,
-                native::RevdotParameters<C::Profile>,
-            >::new(self.params),
-            &self.native_registry,
-            || native::circuits::hashes_2::Witness {
-                unified: unified.duplicate(),
-                outer_error_witness: native_outer_error_witness,
-            },
-            &mut *rng,
-        )?;
-
-        let unified = pages.scalar(
-            native::circuits::collapse::Circuit::<
-                C,
-                R,
-                HEADER_SIZE,
-                native::RevdotParameters<C::Profile>,
-            >::new(),
-            &self.native_registry,
-            || native::circuits::collapse::Witness {
-                binding: &native_points.binding,
-                preamble_witness,
-                unified: unified.duplicate(),
-                outer_error_witness: native_outer_error_witness,
-                inner_error_witness: native_inner_error_witness,
-            },
-            &mut *rng,
-        )?;
-
         // The online batch's helper, traced first: compute-v takes its fold.
         let challenges = Challenges {
             w: builder.w(),
@@ -150,70 +98,156 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             rng,
         )?;
 
-        let unified = pages.scalar(
-            native::circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new(),
-            &self.native_registry,
-            || native::circuits::compute_v::Witness {
-                online_fold: online_fold.clone(),
-                binding: &native_points.binding,
-                unified: unified.duplicate(),
-                preamble_witness,
-                query_witness,
-                eval_witness,
-            },
-            &mut *rng,
-        )?;
-
-        // Native circuits binding the nested challenge stage's claimed commitment.
-        let mut unified = unified;
-        for k in 0..native::NUM_BINDERS {
-            let updated = crate::with_binder!(k, C, R, HEADER_SIZE, self.params, |circuit| {
-                pages.scalar(
-                    circuit,
-                    &self.native_registry,
-                    || native::circuits::bind_challenges::Witness {
-                        unified: unified.duplicate(),
-                        preamble_witness,
-                        query_witness,
-                        eval_witness,
+        if C::Profile::FOLD_PAGES.is_some() {
+            let relation = MultiStage::new(native::fold::Relation::<
+                C,
+                R,
+                HEADER_SIZE,
+                crate::profile::paging::CarrySlots<C::Profile, 0>,
+            >::new(
+                self.params,
+                total_circuit_counts::<C::Profile>(self.num_application_steps).1,
+            ));
+            let (mut rxs, carry, public) = self.native_plans.prove_monolith(
+                relation,
+                &self.native_registry,
+                || native::fold::Witness {
+                    unified: unified.duplicate(),
+                    online_fold: online_fold.clone(),
+                    inputs: native::fold::inputs::Inputs {
+                        preamble: preamble_witness,
+                        outer: native_outer_error_witness,
+                        inner: native_inner_error_witness,
+                        query: query_witness,
+                        eval: eval_witness,
+                        points: native_points,
                     },
-                    &mut *rng,
-                )?
-            });
-            unified = updated;
+                },
+                &mut *rng,
+            )?;
+            public.assert_complete();
+            let tail = rxs.split_off(C::Profile::NATIVE_FOLD_ENDS.len());
+            builder.set_native_fold_rxs(rxs);
+            builder.set_native_endoscaling_step_rxs(tail);
+            builder.set_native_points_walk_rx(carry);
+        } else {
+            let unified = pages.scalar(
+                native::circuits::hashes_1::Circuit::<
+                    C,
+                    R,
+                    HEADER_SIZE,
+                    native::RevdotParameters<C::Profile>,
+                >::new(
+                    self.params,
+                    total_circuit_counts::<C::Profile>(self.num_application_steps).1,
+                ),
+                &self.native_registry,
+                || native::circuits::hashes_1::Witness {
+                    unified: unified.duplicate(),
+                    preamble_witness,
+                    outer_error_witness: native_outer_error_witness,
+                },
+                &mut *rng,
+            )?;
+
+            let unified = pages.scalar(
+                native::circuits::hashes_2::Circuit::<
+                    C,
+                    R,
+                    HEADER_SIZE,
+                    native::RevdotParameters<C::Profile>,
+                >::new(self.params),
+                &self.native_registry,
+                || native::circuits::hashes_2::Witness {
+                    unified: unified.duplicate(),
+                    outer_error_witness: native_outer_error_witness,
+                },
+                &mut *rng,
+            )?;
+
+            let unified = pages.scalar(
+                native::circuits::collapse::Circuit::<
+                    C,
+                    R,
+                    HEADER_SIZE,
+                    native::RevdotParameters<C::Profile>,
+                >::new(),
+                &self.native_registry,
+                || native::circuits::collapse::Witness {
+                    binding: &native_points.binding,
+                    preamble_witness,
+                    unified: unified.duplicate(),
+                    outer_error_witness: native_outer_error_witness,
+                    inner_error_witness: native_inner_error_witness,
+                },
+                &mut *rng,
+            )?;
+
+            let unified = pages.scalar(
+                native::circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new(),
+                &self.native_registry,
+                || native::circuits::compute_v::Witness {
+                    online_fold: online_fold.clone(),
+                    binding: &native_points.binding,
+                    unified: unified.duplicate(),
+                    preamble_witness,
+                    query_witness,
+                    eval_witness,
+                },
+                &mut *rng,
+            )?;
+
+            // Native circuits binding the nested challenge stage's claimed commitment.
+            let mut unified = unified;
+            for k in 0..native::NUM_BINDERS {
+                let updated = crate::with_binder!(k, C, R, HEADER_SIZE, self.params, |circuit| {
+                    pages.scalar(
+                        circuit,
+                        &self.native_registry,
+                        || native::circuits::bind_challenges::Witness {
+                            unified: unified.duplicate(),
+                            preamble_witness,
+                            query_witness,
+                            eval_witness,
+                        },
+                        &mut *rng,
+                    )?
+                });
+                unified = updated;
+            }
+
+            // Native circuit binding the children's nested beta commitments.
+            let unified = pages.scalar(
+                native::circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(self.params),
+                &self.native_registry,
+                || native::circuits::bind_beta::Witness {
+                    unified: unified.duplicate(),
+                    binding: &native_points.binding,
+                    preamble_witness,
+                },
+                &mut *rng,
+            )?;
+
+            // The native walk's inputs: the bits the endoscaling steps walked
+            // with are pre_beta's, and the points lie on the curve.
+            let unified = pages.scalar(
+                native::circuits::bind_endoscalar::Circuit::<C, R>::new(),
+                &self.native_registry,
+                || native::circuits::bind_endoscalar::Witness {
+                    unified: unified.duplicate(),
+                    inputs: native_points,
+                    walk: native_walk,
+                },
+                &mut *rng,
+            )?;
+
+            // Cross-circuit coverage validation (prover-time development assertion,
+            // not a verifier check): all internal recursion circuits together must
+            // cover every slot exactly once. Overlap is caught eagerly by finish();
+            // missing slots are caught here.
+            unified.assert_complete();
+            builder.set_native_fold_rxs(pages.take_scalars());
         }
-
-        // Native circuit binding the children's nested beta commitments.
-        let unified = pages.scalar(
-            native::circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(self.params),
-            &self.native_registry,
-            || native::circuits::bind_beta::Witness {
-                unified: unified.duplicate(),
-                binding: &native_points.binding,
-                preamble_witness,
-            },
-            &mut *rng,
-        )?;
-
-        // The native walk's inputs: the bits the endoscaling steps walked
-        // with are pre_beta's, and the points lie on the curve.
-        let unified = pages.scalar(
-            native::circuits::bind_endoscalar::Circuit::<C, R>::new(),
-            &self.native_registry,
-            || native::circuits::bind_endoscalar::Witness {
-                unified: unified.duplicate(),
-                inputs: native_points,
-                walk: native_walk,
-            },
-            &mut *rng,
-        )?;
-
-        // Cross-circuit coverage validation (prover-time development assertion,
-        // not a verifier check): all internal recursion circuits together must
-        // cover every slot exactly once. Overlap is caught eagerly by finish();
-        // missing slots are caught here.
-        unified.assert_complete();
-        builder.set_native_fold_rxs(pages.take_scalars());
 
         // The profile's extension: its prover fills every circuit's and
         // stage's polynomial over the context the application holds, and the
@@ -336,31 +370,51 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             challenges: nested_challenges_witness,
         };
 
-        let instance = pages.scalar(
-            MultiStage::new(nested::circuits::collapse::Circuit::<
+        if C::Profile::FOLD_PAGES.is_some() {
+            let relation = MultiStage::new(nested::fold::Relation::<
                 C::HostCurve,
                 R,
                 C::Profile,
-            >::new()),
-            &self.nested_registry,
-            || witness(instance.clone()),
-            &mut *rng,
-        )?;
+                crate::profile::paging::CarrySlots<C::Profile, 1>,
+            >::new());
+            let (mut rxs, carry, public) = self.nested_plans.prove_monolith(
+                relation,
+                &self.nested_registry,
+                || witness(instance.clone()),
+                &mut *rng,
+            )?;
+            public.assert_complete();
+            let exports = rxs.split_off(crate::profile::Shape::of::<C::Profile>().nested_steps);
+            builder.set_nested_fold_rxs(exports);
+            builder.set_nested_endoscaling_step_rxs(rxs);
+            builder.set_nested_points_rx(carry);
+        } else {
+            let instance = pages.scalar(
+                MultiStage::new(nested::circuits::collapse::Circuit::<
+                    C::HostCurve,
+                    R,
+                    C::Profile,
+                >::new()),
+                &self.nested_registry,
+                || witness(instance.clone()),
+                &mut *rng,
+            )?;
 
-        let instance = pages.scalar(
-            MultiStage::new(nested::circuits::compute_v::Circuit::<
-                C::HostCurve,
-                R,
-                C::Profile,
-            >::new()),
-            &self.nested_registry,
-            || witness(instance.clone()),
-            &mut *rng,
-        )?;
+            let instance = pages.scalar(
+                MultiStage::new(nested::circuits::compute_v::Circuit::<
+                    C::HostCurve,
+                    R,
+                    C::Profile,
+                >::new()),
+                &self.nested_registry,
+                || witness(instance.clone()),
+                &mut *rng,
+            )?;
 
-        // As for the native instance: every slot covered exactly once.
-        instance.assert_complete();
-        builder.set_nested_fold_rxs(pages.take_scalars());
+            // As for the native instance: every slot covered exactly once.
+            instance.assert_complete();
+            builder.set_nested_fold_rxs(pages.take_scalars());
+        }
 
         // The profile's extension, as on the native side.
         let extension = crate::profile::nested_extension::<C::Profile>();

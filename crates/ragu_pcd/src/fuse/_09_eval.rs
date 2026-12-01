@@ -179,8 +179,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         sparse::Polynomial<C::ScalarField, R>,
         C::NestedCurve,
     )> {
-        let eval_rx =
-            native::stages::eval::Stage::<C, R, HEADER_SIZE>::rx(Blind::random(rng), eval_witness)?;
+        let eval_rx = native::fold::inputs::Eval::<C, R, HEADER_SIZE>::commit::<C::Profile, _, R>(
+            Blind::random(rng),
+            eval_witness,
+        )?;
         let native_eval_commitment = self.host().commit(&eval_rx);
 
         let bridge_rx = nested::stages::eval::Stage::<C::HostCurve, R, C::Profile>::rx(

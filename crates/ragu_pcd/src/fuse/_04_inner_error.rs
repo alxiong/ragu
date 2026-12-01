@@ -188,12 +188,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
                 >(&native_claims.a, &native_claims.b),
                 randomizer_c: native_source.randomizer.c,
             };
-        let native_rx = native::stages::inner_error::Stage::<
-            C,
-            R,
-            HEADER_SIZE,
-            native::RevdotParameters<C::Profile>,
-        >::rx(blind, &native_inner_error_witness)?;
+        let native_rx = native::fold::inputs::Inner::<C, R, HEADER_SIZE>::commit::<C::Profile, _, R>(
+            blind,
+            &native_inner_error_witness,
+        )?;
 
         let registry_wy_poly = B::registry_at_y(native_registry, *y);
         let registry_wy_commitment = host.commit(&registry_wy_poly);

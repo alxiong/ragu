@@ -283,7 +283,8 @@ impl<'dr, D: Driver<'dr, F = C::CircuitField>, C: ProfiledCycle, const HEADER_SI
         unified_ky: &Element<'dr, D>,
     ) -> Result<Element<'dr, D>> {
         // Setup-fixed empty layouts preserve the existing unified target.
-        if C::Profile::NATIVE_ONLINE.is_empty()
+        if C::Profile::FOLD_PAGES.is_none()
+            && C::Profile::NATIVE_ONLINE.is_empty()
             && C::Profile::NESTED_ONLINE.is_empty()
             && C::Profile::NATIVE_MESH.is_none()
             && C::Profile::NESTED_MESH.is_none()
@@ -308,6 +309,12 @@ impl<'dr, D: Driver<'dr, F = C::CircuitField>, C: ProfiledCycle, const HEADER_SI
             for inherited in mesh.inherited {
                 self.online_points[inherited.polynomial].write(dr, &mut ky)?;
             }
+        }
+        if C::Profile::FOLD_PAGES.is_some() {
+            self.output_header.write(dr, &mut ky)?;
+            self.circuit_id.write(dr, &mut ky)?;
+            self.step_binding.write(dr, &mut ky)?;
+            self.online_points.write(dr, &mut ky)?;
         }
         Element::zero(dr).write(dr, &mut ky)?;
         ky.finish_ky(dr)

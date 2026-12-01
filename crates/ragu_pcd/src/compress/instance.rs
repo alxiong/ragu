@@ -136,9 +136,9 @@ pub(crate) struct Instance<C: Cycle> {
     pub nested_b_at_u: C::ScalarField,
 }
 
-pub(crate) type NativePreamble<C, R, const H: usize> = native_stages::preamble::Stage<C, R, H>;
-pub(crate) type NativeQuery<C, R, const H: usize> = native_stages::query::Stage<C, R, H>;
-pub(crate) type NativeEval<C, R, const H: usize> = native_stages::eval::Stage<C, R, H>;
+pub(crate) type NativePreamble<C, R, const H: usize> = native::fold::inputs::Preamble<C, R, H>;
+pub(crate) type NativeQuery<C, R, const H: usize> = native::fold::inputs::Query<C, R, H>;
+pub(crate) type NativeEval<C, R, const H: usize> = native::fold::inputs::Eval<C, R, H>;
 pub(crate) type NestedPreamble<C, R> =
     nested_stages::preamble::Stage<<C as Cycle>::HostCurve, R, <C as ProfiledCycle>::Profile>;
 pub(crate) type NestedQuery<C, R> =
@@ -171,7 +171,7 @@ impl<C: ProfiledCycle> Instance<C> {
     /// from its polynomials and the wires read off its stages.
     pub(crate) fn of<R: Rank, const HEADER_SIZE: usize>(proof: &Proof<C, R>) -> Result<Self> {
         let preamble = StageReader::<C::CircuitField, R>::new(&proof[native::RxIndex::Preamble]);
-        let child = stage_wire_indices::<_, R, NativePreamble<C, R, HEADER_SIZE>>(|out| {
+        let child = NativePreamble::<C, R, HEADER_SIZE>::indices::<C::Profile, _, R>(|out| {
             let mut wires = Vec::new();
             for child in [&out.left, &out.right] {
                 wires.extend(wires_of(&child.unified.x)?);
@@ -183,7 +183,7 @@ impl<C: ProfiledCycle> Instance<C> {
         let [lx, ly, rx, ry] = child.try_into().expect("four child values");
 
         let eval = StageReader::<C::CircuitField, R>::new(&proof[native::RxIndex::Eval]);
-        let ab = stage_wire_indices::<_, R, NativeEval<C, R, HEADER_SIZE>>(|out| {
+        let ab = NativeEval::<C, R, HEADER_SIZE>::indices::<C::Profile, _, R>(|out| {
             let mut wires = wires_of(&out.evaluations.a_poly)?;
             wires.extend(wires_of(&out.evaluations.b_poly)?);
             Ok(wires)
@@ -577,7 +577,7 @@ impl<C: ProfiledCycle> Instance<C> {
             Masked::new(poly, degrees, values, sigma)
         };
 
-        let preamble = degrees::<_, R, NativePreamble<C, R, HEADER_SIZE>>(|out| {
+        let preamble = NativePreamble::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let mut wires = Vec::new();
             for child in [&out.left, &out.right] {
                 wires.extend(wires_of(&child.unified.x)?);
@@ -587,7 +587,7 @@ impl<C: ProfiledCycle> Instance<C> {
         })?;
         let preamble = claim(Rx(Preamble), preamble, vec![l.x, l.y, r.x, r.y]);
 
-        let query = degrees::<_, R, NativeQuery<C, R, HEADER_SIZE>>(|out| {
+        let query = NativeQuery::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let mut wires = wires_of(&out.fixed_registry)?;
             wires.extend(wires_of(&out.registry_wxy)?);
             wires.extend(wires_of(&out.registry_xy_at_circuit_id)?);
@@ -617,7 +617,7 @@ impl<C: ProfiledCycle> Instance<C> {
         ]);
         let query = claim(Rx(Query), query, values);
 
-        let eval = degrees::<_, R, NativeEval<C, R, HEADER_SIZE>>(|out| {
+        let eval = NativeEval::<C, R, HEADER_SIZE>::degrees::<C::Profile, _, R>(|out| {
             let e = &out.evaluations;
             let mut wires = Vec::new();
             for element in [

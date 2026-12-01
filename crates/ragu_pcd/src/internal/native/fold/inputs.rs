@@ -84,6 +84,55 @@ impl<F: Field, R: Rank, Parent: Stage<F, R>, S: Stage<F, R> + Default> Stage<F, 
     }
 }
 
+/// Construct the commitment and open its coordinates at the same physical
+/// address selected for this protocol message.
+impl<Parent, S> After<Parent, S> {
+    pub(crate) fn commit<'a, P: crate::profile::Profile, F: Field, R: Rank>(
+        blind: impl Into<ragu_circuits::Blind<F>>,
+        witness: S::Witness<'a>,
+    ) -> Result<ragu_circuits::polynomials::sparse::Polynomial<F, R>>
+    where
+        Parent: Stage<F, R> + Default,
+        S: Stage<F, R> + Default,
+    {
+        use ragu_circuits::staging::StageExt;
+        if P::FOLD_PAGES.is_some() {
+            Self::rx(blind, witness)
+        } else {
+            S::rx(blind, witness)
+        }
+    }
+    pub(crate) fn indices<P: crate::profile::Profile, F: Field, R: Rank>(
+        select: impl for<'a> FnOnce(
+            Bound<'a, ragu_circuits::staging::Indexed<F>, S::OutputKind>,
+        ) -> Result<alloc::vec::Vec<usize>>,
+    ) -> Result<alloc::vec::Vec<usize>>
+    where
+        Parent: Stage<F, R> + Default,
+        S: Stage<F, R> + Default,
+    {
+        use ragu_circuits::staging::stage_wire_indices;
+        if P::FOLD_PAGES.is_some() {
+            stage_wire_indices::<F, R, Self>(select)
+        } else {
+            stage_wire_indices::<F, R, S>(select)
+        }
+    }
+    pub(crate) fn degrees<P: crate::profile::Profile, F: Field, R: Rank>(
+        select: impl for<'a> FnOnce(
+            Bound<'a, ragu_circuits::staging::Indexed<F>, S::OutputKind>,
+        ) -> Result<alloc::vec::Vec<usize>>,
+    ) -> Result<alloc::vec::Vec<usize>>
+    where
+        Parent: Stage<F, R> + Default,
+        S: Stage<F, R> + Default,
+    {
+        Ok(Self::indices::<P, F, R>(select)?
+            .into_iter()
+            .map(ragu_circuits::staging::wire_degree::<R>)
+            .collect())
+    }
+}
 type PointPrefix<C> =
     points::FStage<<C as ragu_core::Cycle>::NestedCurve, <C as ProfiledCycle>::Profile>;
 pub(crate) type Preamble<C, R, const H: usize> = After<PointPrefix<C>, preamble::Stage<C, R, H>>;

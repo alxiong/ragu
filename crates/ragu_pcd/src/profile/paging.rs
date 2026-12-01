@@ -83,6 +83,13 @@ pub(crate) fn stage_id(position: usize) -> Result<StageId> {
         .map_err(|_| Error::Initialization("stage index exceeds the regular recipe format".into()))
 }
 
+pub(crate) struct CarrySlots<P: Profile, const SIDE: usize>(core::marker::PhantomData<P>);
+impl<P: Profile, const SIDE: usize> Len for CarrySlots<P, SIDE> {
+    fn len() -> usize {
+        P::FOLD_CARRY[SIDE]
+    }
+}
+
 /// One of the fuse's internal circuits: which one it is, and what its
 /// profile pins for it, as constants of the circuit's type.
 ///
@@ -300,6 +307,15 @@ impl Circuit {
 
     /// Target of the physical interval that contains this operation.
     pub(crate) fn page_target<P: Profile>(self) -> Target {
+        if P::FOLD_PAGES.is_some() {
+            return match self {
+                Self::EndoscalingStep(n) if n as usize + 1 == native::NumSteps::<P>::len() => {
+                    Target::NativeEvaluations
+                }
+                Self::NestedComputeV => Target::NestedEvaluations,
+                _ => Target::Unit,
+            };
+        }
         self.sources::<P>()
             .iter()
             .copied()
@@ -963,6 +979,7 @@ pub struct Plans<F: Field> {
     pub(crate) intervals: Vec<Interval>,
     compiled: Vec<(Circuit, Compiled<F>)>,
     generated: Vec<Physical<F>>,
+    monolithic: Option<Planned<F>>,
     /// The fuse's circuits', by paged circuit.
     fuse: Vec<Option<Planned<F>>>,
     /// The pages of the extension's paged circuits, in the order the
@@ -985,6 +1002,7 @@ impl<F: Field> Default for Plans<F> {
             intervals: Vec::new(),
             compiled: Vec::new(),
             generated: Vec::new(),
+            monolithic: None,
             fuse: Vec::new(),
             extension: Vec::new(),
         }
@@ -992,6 +1010,39 @@ impl<F: Field> Default for Plans<F> {
 }
 
 impl<F: Field> Plans<F> {
+    /// Replay the program through the very plan used to register its pages.
+    pub(crate) fn prove_monolith<'a, R: Rank, S: Pageable<F, R>>(
+        &self,
+        source: MultiStage<F, R, S>,
+        registry: &Registry<'_, F, R>,
+        witness: impl Fn() -> S::Witness<'a>,
+        rng: &mut impl CryptoRng,
+    ) -> Result<(
+        Vec<sparse::Polynomial<F, R>>,
+        sparse::Polynomial<F, R>,
+        S::Aux<'a>,
+    )> {
+        let plan = self
+            .monolithic
+            .as_ref()
+            .ok_or_else(|| Error::Initialization("missing registered monolithic fold".into()))?;
+        let pages = Pages::planned(source, plan);
+        let captured = pages.capture(witness())?;
+        let carry = pages.carry_rx(Blind::random(rng), &captured.carry)?;
+        let mut polys = Vec::with_capacity(pages.layout().num_pages());
+        for (index, values) in captured.pages.iter().enumerate() {
+            let trace = pages.trace_page(index, values)?;
+            polys.push(registry.assemble(&trace, CircuitIndex::new(index), &mut *rng)?);
+        }
+        let (trace, aux) = pages.trace_last(witness())?.into_parts();
+        polys.push(registry.assemble(&trace, CircuitIndex::new(polys.len()), &mut *rng)?);
+        Ok((polys, carry, aux))
+    }
+
+    #[cfg(feature = "test-utils")]
+    pub(crate) fn monolithic_report(&self) -> Option<&ragu_circuits::paging::PagingReport> {
+        self.monolithic.as_ref().map(Planned::report)
+    }
     #[cfg(feature = "test-utils")]
     pub(crate) fn assignments(&self) -> Vec<&ragu_circuits::paging::composition::PageAssignment> {
         self.generated.iter().map(|page| &page.measured).collect()
@@ -1180,6 +1231,27 @@ impl<'params, F: Field, R: Rank> ExtensionPages<'params, F, R> {
 }
 
 impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
+    pub(crate) fn register_monolith<S: Pageable<F, R> + 'params>(
+        &mut self,
+        mut registry: RegistryBuilder<'params, F, R>,
+        source: MultiStage<F, R, S>,
+        count: usize,
+    ) -> Result<RegistryBuilder<'params, F, R>> {
+        let checked = Pages::cut(source, count)?.check()?;
+        let first = registry.num_internal_circuits();
+        for page in 0..count - 1 {
+            registry = registry.register_internal_circuit(checked.page(page))?;
+        }
+        registry = registry.register_internal_circuit(checked.last())?;
+        if registry.num_internal_circuits() - first != count {
+            return Err(Error::Initialization(
+                "monolithic page count differs from registry".into(),
+            ));
+        }
+        self.plans.monolithic = Some(checked.pages().plan());
+        Ok(registry)
+    }
+
     /// A registrar for one side of profile `P`.
     pub(crate) fn new<P: Profile>(nested: bool, header_size: usize) -> Self {
         let (mut base, user_circuits) = if nested {
@@ -1234,6 +1306,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
                 intervals: Vec::new(),
                 compiled: Vec::new(),
                 generated: Vec::new(),
+                monolithic: None,
                 fuse: placements.iter().map(|_| None).collect(),
                 extension: Vec::new(),
             },
@@ -1344,6 +1417,9 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
 
     /// Close the ownership ledger once all fold circuits have registered.
     pub(crate) fn finish_fold(mut self) -> Result<Plans<F>> {
+        if self.plans.monolithic.is_some() {
+            return self.finish();
+        }
         if let Some(source) = self.source.take() {
             source.finish()?;
         }
@@ -1896,6 +1972,33 @@ pub fn monolithic_fold_census<
     Ok([cut(native, counts[0])?, cut(nested, counts[1])?])
 }
 
+/// Search for the smallest checked arithmetic cut at the profile's current
+/// child dimensions. Feed the resulting counts back into the profile and
+/// repeat until registration succeeds at its own shape.
+#[cfg(feature = "test-utils")]
+pub fn size_monolithic_fold<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+    application_steps: usize,
+    counts: [usize; 2],
+    solve: bool,
+) -> Result<[Sizing; 2]> {
+    let domain = native::total_circuit_counts::<C::Profile>(application_steps).1;
+    let count = |side: usize| PageCount::new(counts[side]).carrying(C::Profile::FOLD_CARRY[side]);
+    let native = MultiStage::new(
+        native::fold::Relation::<C, R, H, CarrySlots<C::Profile, 0>>::new(params, domain),
+    );
+    let nested = MultiStage::new(nested::fold::Relation::<
+        C::HostCurve,
+        R,
+        C::Profile,
+        CarrySlots<C::Profile, 1>,
+    >::new());
+    Ok([
+        sized_extension("native.fold", count(0), solve, native)?,
+        sized_extension("nested.fold", count(1), solve, nested)?,
+    ])
+}
+
 /// Pack and register each complete fold in its own empty registry at the
 /// selected profile's input dimensions. Only checked physical pages appear in
 /// the result. This measures one iteration before updating recursive dimensions.
@@ -1912,10 +2015,11 @@ pub fn pack_fold<C: super::ProfiledCycle, R: Rank, const H: usize>(
     let domain = native::total_circuit_counts::<C::Profile>(application_steps).1;
     let mut registrar = Registrar::new::<C::Profile>(false, H);
     let native =
-        native::fold::record::<C, R, H>(&mut registrar, params, domain, Selection::Record)?
+        native::legacy_fold::record::<C, R, H>(&mut registrar, params, domain, Selection::Record)?
             .measure()?;
     let mut registrar = Registrar::new::<C::Profile>(true, 0);
-    let nested = nested::fold::record::<C, R>(&mut registrar, Selection::Record)?.measure()?;
+    let nested =
+        nested::legacy_fold::record::<C, R>(&mut registrar, Selection::Record)?.measure()?;
     Ok((native, nested))
 }
 

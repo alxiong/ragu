@@ -23,3 +23,74 @@ fn two_cuts_of_the_monolithic_fold() -> Result<()> {
     }
     Ok(())
 }
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Monolithic;
+impl ragu_pcd::profile::Profile for Monolithic {
+    type Context<'params, Base, R, B>
+        = ()
+    where
+        Base: ragu_pcd::ipa::IpaCycle
+            + ragu_pcd::profile::ProfiledCycle<Profile = ragu_pcd::profile::Standard>,
+        R: ragu_circuits::polynomials::Rank,
+        B: ragu_pcd::SelectableBackend;
+    const NAME: &'static str = "monolithic-wallet";
+    const NATIVE_EXTENSION: usize = 0;
+    const NESTED_EXTENSION: usize = 0;
+    const FOLD_PAGES: Option<[usize; 2]> = Some([16, 15]);
+    const NATIVE_FOLD_ENDS: &'static [u8] = &[10];
+    const NESTED_FOLD_ENDS: &'static [u8] = &[2];
+}
+
+#[test]
+fn recursive_monolithic_proof() -> Result<()> {
+    use ragu_core::{Cycle, pasta::Fp};
+    use ragu_pcd::{ApplicationBuilder, profile::Profiled};
+    use ragu_testing::pcd::nontrivial::WitnessLeaf;
+    use rand::{SeedableRng, rngs::StdRng};
+    type C = Profiled<Pasta, Monolithic>;
+    let params = ragu_pcd::pasta::baked();
+    let leaf = || WitnessLeaf::<C> {
+        poseidon_params: C::circuit_poseidon(params),
+    };
+    let app = ApplicationBuilder::<C, WalletRank, 4>::new()
+        .register(leaf())?
+        .finalize(params)?;
+    assert_eq!(
+        app.monolithic_fold_reports()
+            .unwrap()
+            .map(|r| r.pages.len()),
+        [16, 15]
+    );
+    let mut rng = StdRng::seed_from_u64(83);
+    let (seed, _) = app.seed(&mut rng, leaf(), Fp::from(13))?;
+    assert!(app.verify_uncompressed(&seed, &mut rng)?);
+    let parent = app.rerandomize(seed, &mut rng)?;
+    assert!(app.verify_uncompressed(&parent, &mut rng)?);
+    assert!(app.verify_compressed(&app.compress(&parent, &mut rng)?)?);
+    Ok(())
+}
+
+#[test]
+#[ignore = "search both wallet and aggregator cuts at width 19"]
+fn monolithic_cost() -> Result<()> {
+    use ragu_pcd::profile::{Aggregator, Profiled, ProfiledCycle};
+    fn size<C: ProfiledCycle>(params: &C::Params, counts: [usize; 2]) -> Result<()> {
+        for report in ragu_pcd::profile::paging::size_monolithic_fold::<C, WalletRank, 19>(
+            params, 3, counts, true,
+        )? {
+            println!(
+                "{} own {} reserved {} proposed {} checked {:?} fewest {:?}",
+                report.name,
+                report.own,
+                report.gates - report.own,
+                report.count.num_pages(),
+                report.pages.as_ref().map(|(_, p)| p.slots),
+                report.fewest
+            );
+        }
+        Ok(())
+    }
+    size::<Pasta>(ragu_pcd::pasta::baked(), [13, 12])?;
+    size::<Profiled<Pasta, Aggregator<19>>>(ragu_pcd::pasta::baked_aggregator(), [60, 60])
+}

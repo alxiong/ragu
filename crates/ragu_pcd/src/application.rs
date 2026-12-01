@@ -753,6 +753,15 @@ pub struct Application<
 impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
     Application<'params, C, R, HEADER_SIZE, B>
 {
+    /// Checked cuts of the two single-program folds in registry order.
+    #[cfg(feature = "test-utils")]
+    pub fn monolithic_fold_reports(&self) -> Option<[&ragu_circuits::paging::PagingReport; 2]> {
+        Some([
+            self.native_plans.monolithic_report()?,
+            self.nested_plans.monolithic_report()?,
+        ])
+    }
+
     /// Exclusive atom ends and terminals of the registered fold sections on
     /// the native and nested sides. Used by the offline recipe census.
     #[cfg(feature = "test-utils")]

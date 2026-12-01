@@ -332,6 +332,13 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
         None
     }
 
+    /// Number of physical native and nested fold pages. A selected layout
+    /// starts from one arithmetic program per field. These counts determine
+    /// the child proof dimensions before either program is recorded.
+    const FOLD_PAGES: Option<[usize; 2]> = None;
+    /// Shared carry capacity on each side of a single-program fold.
+    const FOLD_CARRY: [usize; 2] = [512, 512];
+
     /// Emit independent physical circuits from the complete fold source.
     /// Profiles that specify individual constituent pager settings retain
     /// their explicit source-level cuts.
@@ -908,6 +915,16 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// names an output header slot at all; or if the product of the two
     /// endoscaling counts is at most four.
     fn check() -> Result<()> {
+        if let Some([native, nested]) = Self::FOLD_PAGES {
+            if native <= Self::NATIVE_FOLD_ENDS.len()
+                || nested <= Self::NESTED_FOLD_ENDS.len()
+                || Self::PAGE_COUNTS != PageCounts::WHOLE
+            {
+                return Err(ragu_core::Error::Initialization(
+                    "monolithic fold dimensions do not fit the proof layout".into(),
+                ));
+            }
+        }
         if Self::PACKED_FOLD && Self::PAGE_COUNTS != PageCounts::WHOLE {
             return Err(Error::Initialization(
                 "separate constituent pages conflict with a whole-fold partition".into(),
@@ -1966,6 +1983,18 @@ impl Shape {
                 1 + paging::added(P::PAGE_COUNTS.nested_endoscaling_step),
             ),
         );
+        if let Some([native, nested]) = P::FOLD_PAGES {
+            shape.native_rx =
+                shape.native_rx - shape.native_steps + native - P::NATIVE_FOLD_ENDS.len();
+            shape.nested_rx =
+                shape.nested_rx - shape.nested_steps + nested - P::NESTED_FOLD_ENDS.len();
+            shape.native_steps = native - P::NATIVE_FOLD_ENDS.len();
+            shape.nested_steps = nested - P::NESTED_FOLD_ENDS.len();
+            shape.nested_points = nested::num_endoscaling_points(shape.native_rx)
+                + P::NATIVE_ONLINE.polynomials.len();
+            shape.native_points =
+                nested::pcs::num_batched_points(shape.nested_rx, shape.nested_online);
+        }
         shape.source_polynomials =
             P::NATIVE_MESH.is_some() as usize + P::NESTED_MESH.is_some() as usize;
         shape

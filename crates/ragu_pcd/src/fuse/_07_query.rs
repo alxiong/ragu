@@ -167,7 +167,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             right: right_witness,
         };
 
-        let rx = native::stages::query::Stage::<C, R, HEADER_SIZE>::rx(
+        let rx = native::fold::inputs::Query::<C, R, HEADER_SIZE>::commit::<C::Profile, _, R>(
             Blind::random(rng),
             &query_witness,
         )?;

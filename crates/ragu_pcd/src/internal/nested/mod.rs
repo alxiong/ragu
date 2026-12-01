@@ -113,7 +113,12 @@ pub(crate) const NUM_ENDOSCALING_STEPS: usize =
 /// Length type for the nested endoscaling steps in profile `P`, derived from
 /// [`NumPoints`] via [`endoscalar::num_steps`]. The standard profile's is
 /// [`NUM_ENDOSCALING_STEPS`].
-pub type NumSteps<P> = endoscalar::NumStepsLen<NumPoints<P>, Endoscalings<P>>;
+pub struct NumSteps<P: Profile>(core::marker::PhantomData<P>);
+impl<P: Profile> Len for NumSteps<P> {
+    fn len() -> usize {
+        Shape::of::<P>().nested_steps
+    }
+}
 
 /// Length type for the circuits of the profile's nested extension.
 pub struct NumExtensionCircuits<P: Profile>(PhantomData<P>);
@@ -816,6 +821,7 @@ pub enum RxComponent {
 
 pub mod claims;
 pub(crate) mod fold;
+pub(crate) mod legacy_fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -861,30 +867,57 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank>(
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::nested_extension_pages::<C::Base, R>(params)?)?;
-    // The walk's steps are each a circuit of its own to page: they are
-    // cut together here, and found cut where they are registered.
-    pages.warm(
-        InternalCircuitIndex::all::<C::Profile>()
-            .into_iter()
-            .filter_map(|id| match id {
-                InternalCircuitIndex::EndoscalingStep(step) => {
-                    Some(MultiStage::new(self::EndoscalingStep::<
-                        C::HostCurve,
-                        R,
-                        C::Profile,
-                    >::new(step as usize)))
-                }
-                _ => None,
-            })
-            .collect(),
-    );
-    let relation = fold::record::<C, R>(&mut pages, selection)?;
-    registry = relation.register::<C::Profile>(registry)?;
+    if let Some(counts) = C::Profile::FOLD_PAGES {
+        let source = ragu_circuits::staging::MultiStage::new(<fold::Relation<
+            C::HostCurve,
+            R,
+            C::Profile,
+            paging::CarrySlots<C::Profile, 1>,
+        >>::new());
+        fold::check(&source)?;
+        registry = pages.register_monolith(registry, source, counts[1])?;
+    } else {
+        // The walk's steps are each a circuit of its own to page: they are
+        // cut together here, and found cut where they are registered.
+        pages.warm(
+            InternalCircuitIndex::all::<C::Profile>()
+                .into_iter()
+                .filter_map(|id| match id {
+                    InternalCircuitIndex::EndoscalingStep(step) => {
+                        Some(MultiStage::new(self::EndoscalingStep::<
+                            C::HostCurve,
+                            R,
+                            C::Profile,
+                        >::new(
+                            step as usize
+                        )))
+                    }
+                    _ => None,
+                })
+                .collect(),
+        );
+        let relation = legacy_fold::record::<C, R>(&mut pages, selection)?;
+        registry = relation.register::<C::Profile>(registry)?;
+    }
     // Circuits first, then masks — matching RegistryBuilder::finalize()
     // concatenation order and InternalCircuitIndex::circuit_index().
     for id in InternalCircuitIndex::all::<C::Profile>() {
         use InternalCircuitIndex::*;
         registry = match id {
+            PointsStage if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(<ragu_circuits::paging::Carry<
+                    C::ScalarField,
+                    R,
+                    fold::Relation<C::HostCurve, R, C::Profile, paging::CarrySlots<C::Profile, 1>>,
+                > as StageExt<_, R>>::stage_mask()?)
+            }
+            PointsFinalStaged | ChallengeFinalStaged if C::Profile::FOLD_PAGES.is_some() => {
+                registry.register_mask(<ragu_circuits::paging::Carry<
+                    C::ScalarField,
+                    R,
+                    fold::Relation<C::HostCurve, R, C::Profile, paging::CarrySlots<C::Profile, 1>>,
+                > as StageExt<_, R>>::final_mask()?)
+            }
             EndoscalingStep(_) | Collapse | ComputeV => continue,
             EndoscalarStage => registry.register_mask(<endoscalar::EndoscalarStage as StageExt<
                 C::ScalarField,

@@ -85,6 +85,23 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>
 pub(crate) fn check<C: ProfiledCycle, R: Rank, const H: usize>(
     circuit: &MultiStage<C::CircuitField, R, Circuit<'_, C, R, H>>,
 ) -> Result<()> {
+    check_layout::<C, R, H, _, native_preamble::Stage<C, R, H>>(circuit)
+}
+
+pub(in crate::internal::native) fn check_layout<C: ProfiledCycle, R: Rank, const H: usize, S, Pre>(
+    circuit: &MultiStage<C::CircuitField, R, S>,
+) -> Result<()>
+where
+    S: MultiStageCircuit<C::CircuitField, R>,
+    Pre: ragu_circuits::staging::Stage<
+            C::CircuitField,
+            R,
+            OutputKind = <native_preamble::Stage<C, R, H> as ragu_circuits::staging::Stage<
+                C::CircuitField,
+                R,
+            >>::OutputKind,
+        > + Default,
+{
     use alloc::vec::Vec;
 
     use nested::RxIndex;
@@ -93,7 +110,7 @@ pub(crate) fn check<C: ProfiledCycle, R: Rank, const H: usize>(
     use super::super::stages::points::{self, input_source};
     use crate::internal::Side;
 
-    let exports = stage_wire_indices::<_, R, native_preamble::Stage<C, R, H>>(|pre| {
+    let exports = stage_wire_indices::<_, R, Pre>(|pre| {
         let mut wires = Vec::new();
         for child in [pre.left, pre.right] {
             let u = child.unified;

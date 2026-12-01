@@ -335,12 +335,15 @@ pub struct FWitness<C: Affine, P: Profile> {
     pub mask: C,
 }
 
+type WalkLength<P> =
+    crate::internal::endoscalar::NumStepsLen<NumPoints<P>, super::super::Endoscalings<P>>;
+
 /// Witness of [`WalkStage`]: the endoscalar and the walk's outputs, one per
 /// step.
 #[derive(Clone)]
 pub struct WalkWitness<C: Affine, P: Profile> {
     pub endoscalar: Uendo,
-    pub interstitials: FixedVec<C, NumSteps<P>>,
+    pub interstitials: FixedVec<C, WalkLength<P>>,
 }
 
 impl<C: Affine, P: Profile> WalkWitness<C, P> {
@@ -645,7 +648,7 @@ pub struct Walk<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
     #[ragu(gadget)]
     pub endoscalar: HoistedEndoscalar<'dr, D>,
     #[ragu(gadget)]
-    pub interstitials: FixedVec<Point<'dr, D, C>, NumSteps<P>>,
+    pub interstitials: FixedVec<Point<'dr, D, C>, WalkLength<P>>,
 }
 
 impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> Walk<'dr, D, C, P> {
@@ -842,7 +845,7 @@ impl<C: Affine, R: Rank, P: Profile> staging::Stage<C::Base, R> for WalkStage<C,
     fn values() -> usize {
         // The endoscalar's bits and hoisted products, then (x, y) of one
         // interstitial per step.
-        ENDOSCALAR_BITS + ENDOSCALAR_PRODUCTS + 2 * NumSteps::<P>::len()
+        ENDOSCALAR_BITS + ENDOSCALAR_PRODUCTS + 2 * WalkLength::<P>::len()
     }
 
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = C::Base>>(
