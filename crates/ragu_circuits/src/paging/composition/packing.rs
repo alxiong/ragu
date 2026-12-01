@@ -58,6 +58,22 @@ pub struct PageAssignment {
     pub loaded: Vec<StageId>,
 }
 
+impl PageAssignment {
+    fn check_budget<R: Rank>(&self) -> Result<()> {
+        if self.gates > R::blind_gate() {
+            return Err(Error::GateBoundExceeded {
+                limit: R::blind_gate(),
+            });
+        }
+        if self.rows >= R::num_coeffs() {
+            return Err(Error::ConstraintBoundExceeded {
+                limit: R::num_coeffs() - 1,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// Encoded public columns of a generated page, ordered by its statement.
 #[derive(Gadget)]
 pub struct Columns<'dr, D: Driver<'dr>> {
@@ -208,9 +224,6 @@ impl<F: Field, R: Rank> Source<F, R> {
             .clone()
             .map(|i| self.sections[i].encoded_rows + ports[i].columns.len())
             .sum::<usize>();
-        if gates > R::blind_gate() || rows >= R::num_coeffs() {
-            return None;
-        }
         let loaded = path
             .iter()
             .filter(|b| reads.contains(&b.role))
@@ -253,6 +266,7 @@ impl<F: Field, R: Rank> Source<F, R> {
                 }
                 if distance[start] + 1 < distance[end]
                     && let Some(choice) = self.assignment(ports, start..end)
+                    && choice.check_budget::<R>().is_ok()
                 {
                     distance[end] = distance[start] + 1;
                     previous[end] = Some(choice);
@@ -314,9 +328,10 @@ impl<F: Field, R: Rank> Source<F, R> {
             }
             let mut choice = self.assignment(ports, start..end).ok_or_else(|| {
                 Error::Initialization(
-                    "pinned physical fold page exceeds its budget or stage path".into(),
+                    "pinned fold page has incompatible stages or public columns".into(),
                 )
             })?;
+            choice.check_budget::<R>()?;
             if ports[choice.public].columns != ports[public].columns {
                 return refuse("pinned page owner has the wrong public target".into());
             }
