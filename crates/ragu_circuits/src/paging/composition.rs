@@ -117,6 +117,7 @@ impl<F: Field, R: Rank> Source<F, R> {
         circuit: &MultiStage<F, R, S>,
         loaded: &[StageId],
         replay: bool,
+        pin: Option<Interval>,
     ) -> Result<(Interval, Option<Compiled<F>>)>
     where
         S::Last: 'static,
@@ -216,6 +217,13 @@ impl<F: Field, R: Rank> Source<F, R> {
             })?,
             terminal: terminal.role,
         };
+        if let Some(expected) = pin
+            && expected != interval
+        {
+            return refuse(alloc::format!(
+                "fold cut {interval:?} differs from pinned {expected:?}"
+            ));
+        }
         let compiled = if replay {
             let program = compile(
                 source,

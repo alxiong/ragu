@@ -31,32 +31,12 @@
 //! cuts each circuit with fewer pages until it no longer cuts, and reports
 //! the fewest that do and the values they carry.
 //!
-//! Where the cuts fall is not stated. Registration-time paging places
-//! them: the pager runs where a circuit is registered ([`Registrar`]),
-//! each time a registry is built, and the pages it gives are checked
-//! against the unpaged circuit before any of them is registered. The
-//! search has nothing random in it and gives the same cuts on any number
-//! of threads, so the cuts are a function of the circuit, of its
-//! [`PageCount`], of the rank and of the pager's code. They are searched
-//! for rather than pinned for three reasons:
-//!
-//! - a paged circuit changes with the application's header size, so a
-//!   pinned cut would be a table with an entry for each size, not a
-//!   constant;
-//! - the check runs whether the cuts are pinned or searched for, and the
-//!   check, not the search, is most of what paging adds to building a
-//!   registry;
-//! - what a pin would protect is the registered circuits, against a change
-//!   to the pager that moves a cut. The fuse fixtures pin those for the
-//!   aggregator, at the header size they prove at: such a change fails
-//!   them, as a change to a circuit does.
-//!
-//! A change to the pager that moves a cut is therefore a change to the
-//! registered circuits, and a proof made before it no longer verifies.
-//!
-//! A profile that pages nothing goes through this module too: the
-//! [`Registrar`] registers its circuits whole and the [`Prover`] traces
-//! them whole.
+//! The wallet fold at widths 4 and 50 replays pinned atom intervals on the
+//! two shared source recordings. Each cut includes its terminal commitment
+//! and public target. Registration checks those against the actual input
+//! declarations, claim loads and emitted equations. The prover reuses the
+//! compiled programs. Custom profiles that request multiple pages for one
+//! constituent use their page and carry counts with the circuit pager.
 //!
 //! A profile may also prove a circuit of its own extension in pages
 //! ([`ExtensionPages`]), as the aggregator does each side of its
@@ -89,6 +69,8 @@ use ragu_core::{
 use ragu_primitives::{WithSuffix, vec::Len};
 use rand::CryptoRng;
 use udon::field::Field;
+
+mod recipe;
 
 use super::{Extension, ExtensionRxs, PageCount, PageCounts, Profile, Registration, online};
 use crate::internal::{native, nested};
@@ -663,6 +645,7 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
 /// extension slots they take, which come after every circuit.
 pub struct Registrar<'params, F: Field, R: Rank> {
     source: Option<Source<F, R>>,
+    recipe: Option<recipe::Recipe>,
     loaded: fn(Circuit) -> Result<Vec<StageId>>,
     placements: Vec<Placement>,
     schema: Vec<(&'static str, usize)>,
@@ -861,6 +844,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         }
         Registrar {
             source: None,
+            recipe: None,
             loaded: if nested {
                 |circuit| {
                     nested::claims::pageable(circuit)
@@ -897,7 +881,12 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         }
     }
 
-    pub(crate) fn source(&mut self, stages: &[Declaration]) -> Result<()> {
+    pub(crate) fn source<C: super::ProfiledCycle>(
+        &mut self,
+        stages: &[Declaration],
+        shape: Option<(usize, u32)>,
+    ) -> Result<()> {
+        self.recipe = recipe::Recipe::select::<C, R>(shape);
         self.source = Some(Source::new(stages)?);
         Ok(())
     }
@@ -951,6 +940,15 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
 
     /// Close the ownership ledger once all fold circuits have registered.
     pub(crate) fn finish_fold(self) -> Result<Plans<F>> {
+        if self
+            .recipe
+            .as_ref()
+            .is_some_and(|r| r.len() != self.plans.intervals.len())
+        {
+            return Err(Error::Initialization(
+                "fold has fewer pages than its recipe".into(),
+            ));
+        }
         for (field, _) in &self.schema {
             if !self.owners.contains(field) {
                 return Err(Error::Initialization(
@@ -1019,8 +1017,13 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     {
         let which = circuit.inner().which();
         let compiled = if let Some(source) = &mut self.source {
+            let pin = self
+                .recipe
+                .as_ref()
+                .map(|r| r.page(self.plans.intervals.len(), which.target()))
+                .transpose()?;
             let (interval, compiled) =
-                source.section(&circuit, &(self.loaded)(which)?, !S::PAGED)?;
+                source.section(&circuit, &(self.loaded)(which)?, !S::PAGED, pin)?;
             self.plans.intervals.push(interval);
             compiled
         } else {

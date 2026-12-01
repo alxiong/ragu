@@ -2220,8 +2220,8 @@ fn composed_intervals_replay_nested_calls_with_a_shared_input() -> Result<()> {
     let first = Arc::new(MultiStage::new(Seeded::<5>));
     let second = Arc::new(MultiStage::new(SeededCalls::<3>));
     let mut source = composition::Source::new(&stages)?;
-    let (a, one) = source.section(&first, &[7], true)?;
-    let (b, two) = source.section(&second, &[7], true)?;
+    let (a, one) = source.section(&first, &[7], true, None)?;
+    let (b, two) = source.section(&second, &[7], true, None)?;
     assert!(b.end > a.end);
     let one = one.unwrap().checked(first)?;
     let two = two.unwrap().checked(second)?;
@@ -2241,7 +2241,7 @@ fn composed_intervals_replay_nested_calls_with_a_shared_input() -> Result<()> {
     )?);
     assert!(
         composition::Source::new(&stages)?
-            .section(&MultiStage::new(Seeded::<5>), &[], true)
+            .section(&MultiStage::new(Seeded::<5>), &[], true, None)
             .is_err()
     );
     Ok(())
