@@ -70,7 +70,12 @@ pub const NUM_BOUND: usize = nested::stages::challenges::NUM;
 ///
 /// Panics if `i` is not the position of one of the [`NUM_BOUND`] challenges
 /// bound here.
-fn read_challenge<'dr, D: Driver<'dr>, A: Allocator<'dr, D>, C: Cycle<CircuitField = D::F>>(
+pub(in crate::internal::native) fn read_challenge<
+    'dr,
+    D: Driver<'dr>,
+    A: Allocator<'dr, D>,
+    C: Cycle<CircuitField = D::F>,
+>(
     unified: &mut OutputBuilder<'dr, D, A, C>,
     dr: &mut D,
     allocator: &mut A,
@@ -79,14 +84,14 @@ fn read_challenge<'dr, D: Driver<'dr>, A: Allocator<'dr, D>, C: Cycle<CircuitFie
     use nested::stages::challenges::{ALPHA, MU, MU_PRIME, U, W, X, Y, Z};
 
     Ok(match i {
-        W => unified.w.read(dr, allocator)?.into_inner(),
-        Y => unified.y.read(dr, allocator)?.into_inner(),
-        Z => unified.z.read(dr, allocator)?.into_inner(),
-        MU => unified.mu.read(dr, allocator)?.into_inner(),
-        MU_PRIME => unified.mu_prime.read(dr, allocator)?.into_inner(),
-        X => unified.x.read(dr, allocator)?.into_inner(),
-        ALPHA => unified.alpha.read(dr, allocator)?.into_inner(),
-        U => unified.u.read(dr, allocator)?.into_inner(),
+        W => unified.w.get_or_read(dr, allocator)?.into_inner(),
+        Y => unified.y.get_or_read(dr, allocator)?.into_inner(),
+        Z => unified.z.get_or_read(dr, allocator)?.into_inner(),
+        MU => unified.mu.get_or_read(dr, allocator)?.into_inner(),
+        MU_PRIME => unified.mu_prime.get_or_read(dr, allocator)?.into_inner(),
+        X => unified.x.get_or_read(dr, allocator)?.into_inner(),
+        ALPHA => unified.alpha.get_or_read(dr, allocator)?.into_inner(),
+        U => unified.u.get_or_read(dr, allocator)?.into_inner(),
         _ => panic!("challenge-stage position {i} holds no bound challenge"),
     })
 }
@@ -214,7 +219,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, const K: usize>
             let negate = is_base_case.not(dr);
             let term = generator.conditional_negate(dr, &negate)?;
             let acc = NonzeroBank::scope(dr, |dr, bank| acc.add_incomplete(dr, &term, bank))?;
-            let pre_beta = unified_output.pre_beta.read(dr, allocator)?.into_inner();
+            let pre_beta = unified_output
+                .pre_beta
+                .get_or_read(dr, allocator)?
+                .into_inner();
             let bits = Endoscalar::extract(EndoscalarChallenge::from_element(dr, pre_beta)?);
             let base = generators.g()
                 [native_eval::generator_index::<C, R>(nested::stages::challenges::BETA_INDEX)];

@@ -220,89 +220,123 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
         let allocator = &mut Standard::new();
         let mut unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 
-        // Compute the step's own application k(y) over values fixed by
-        // BridgeSPrime before y. The unified bridge-hash commitment must
-        // equal the preamble's copy. The parent binds that unified point to
-        // the BridgeHash stage it folds, or the terminal verifier does at
-        // the root. The y challenge is
-        // derived in hashes_1 and read here, since hashes_1 owns coverage.
-        let y = unified_output.y.read(dr, allocator)?;
-        let zeta = unified_output.w.read(dr, allocator)?;
-        let bridge_hash = unified_output.bridge_hash_commitment.read(dr, allocator)?;
-        let mut bridge_hash_coordinates = Vec::with_capacity(2);
-        bridge_hash.write(dr, &mut bridge_hash_coordinates)?;
-        for (staged, unified) in preamble
-            .bridge_hash_commitment
-            .iter()
-            .zip(&bridge_hash_coordinates)
-        {
-            staged.enforce_equal(dr, unified)?;
-        }
-        let application_ky = preamble.application_ky(dr, &y, &zeta, &bridge_hash)?;
+        enforce_claims::<D, C, HEADER_SIZE, FP>(
+            dr,
+            allocator,
+            &mut unified_output,
+            binding.as_ref(),
+            &preamble,
+            &outer_error,
+            &inner_error,
+        )?;
+        let (output, aux) = unified_output.finish(dr, allocator)?;
+        Ok(WithAux::new(output, aux))
+    }
+}
 
-        // The compute_v bridge k(y) values: the children's unified
-        // instances followed by what each child's compute_v exported for
-        // the profile's online batches.
-        let (left_online, right_online) = if C::Profile::NESTED_ONLINE.is_empty() {
-            (&[][..], &[][..])
-        } else {
-            let binding = binding.as_ref().expect("online stage targets load binding");
-            (&binding.left.extension[..3], &binding.right.extension[..3])
-        };
-        let left_compute_v_ky =
-            preamble
-                .left
-                .compute_v_bridge_ky(dr, &y, left_online, &outer_error.left.unified)?;
-        let right_compute_v_ky =
-            preamble
-                .right
-                .compute_v_bridge_ky(dr, &y, right_online, &outer_error.right.unified)?;
-        left_compute_v_ky.enforce_equal(dr, &outer_error.left.compute_v_bridge)?;
-        right_compute_v_ky.enforce_equal(dr, &outer_error.right.compute_v_bridge)?;
+/// Reduce the two quotient layers against the child claims and bind the result.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::internal::native) fn enforce_claims<'dr, D, C, const HEADER_SIZE: usize, FP>(
+    dr: &mut D,
+    allocator: &mut Standard<D::Extra>,
+    unified_output: &mut OutputBuilder<'dr, D, Standard<D::Extra>, C>,
+    binding: Option<&super::super::stages::points::Binding<'dr, D, C::NestedCurve, C::Profile>>,
+    preamble: &native_preamble::Output<'dr, D, C, HEADER_SIZE>,
+    outer_error: &native_outer_error::Output<'dr, D, FP, C::CircuitPoseidon>,
+    inner_error: &native_inner_error::Output<'dr, D, FP>,
+) -> Result<()>
+where
+    C: ProfiledCycle,
+    D: Driver<'dr, F = C::CircuitField>,
+    FP: revdot::Parameters,
+{
+    let extension = crate::profile::native_extension::<C::Profile>();
+    // Compute the step's own application k(y) over values fixed by
+    // BridgeSPrime before y. The unified bridge-hash commitment must
+    // equal the preamble's copy. The parent binds that unified point to
+    // the BridgeHash stage it folds, or the terminal verifier does at
+    // the root. The y challenge is
+    // derived in hashes_1 and read here, since hashes_1 owns coverage.
+    let y = unified_output.y.get_or_read(dr, allocator)?;
+    let zeta = unified_output.w.get_or_read(dr, allocator)?;
+    let bridge_hash = unified_output
+        .bridge_hash_commitment
+        .get_or_read(dr, allocator)?;
+    let mut bridge_hash_coordinates = Vec::with_capacity(2);
+    bridge_hash.write(dr, &mut bridge_hash_coordinates)?;
+    for (staged, unified) in preamble
+        .bridge_hash_commitment
+        .iter()
+        .zip(&bridge_hash_coordinates)
+    {
+        staged.enforce_equal(dr, unified)?;
+    }
+    let application_ky = preamble.application_ky(dr, &y, &zeta, &bridge_hash)?;
 
-        // The base case leaves the folded c free below, so pin it to the
-        // bootstrap step with the unit output header and padding output
-        // slots here.
-        let is_base_case =
-            preamble.enforce_base_case_is_bootstrap::<C::Profile>(dr, allocator, &zeta)?;
+    // The compute_v bridge k(y) values: the children's unified
+    // instances followed by what each child's compute_v exported for
+    // the profile's online batches.
+    let (left_online, right_online) = if C::Profile::NESTED_ONLINE.is_empty() {
+        (&[][..], &[][..])
+    } else {
+        let binding = binding.as_ref().expect("online stage targets load binding");
+        (&binding.left.extension[..3], &binding.right.extension[..3])
+    };
+    let left_compute_v_ky =
+        preamble
+            .left
+            .compute_v_bridge_ky(dr, &y, left_online, &outer_error.left.unified)?;
+    let right_compute_v_ky =
+        preamble
+            .right
+            .compute_v_bridge_ky(dr, &y, right_online, &outer_error.right.unified)?;
+    left_compute_v_ky.enforce_equal(dr, &outer_error.left.compute_v_bridge)?;
+    right_compute_v_ky.enforce_equal(dr, &outer_error.right.compute_v_bridge)?;
 
-        // Get layer 1 folding challenges from the unified instance.
-        let mu = unified_output.mu.read(dr, allocator)?;
-        let fold_products = revdot::ClaimFolder::new(&mu);
+    // The base case leaves the folded c free below, so pin it to the
+    // bootstrap step with the unit output header and padding output
+    // slots here.
+    let is_base_case =
+        preamble.enforce_base_case_is_bootstrap::<C::Profile>(dr, allocator, &zeta)?;
 
-        // Assemble k(y) values from multiple sources. The ordering must match
-        // claims's iteration order for correct folding correspondence.
-        // Sources include:
-        // - Child c values from preamble (the children's final revdot claims)
-        // - The step's own application k(y), computed above
-        // - Unified k(y) evaluations from outer_error
-        // The statement circuit's k(y) values come straight from the
-        // preamble, as the application ones are above, and the
-        // binding circuit's from the children's nested extension stage
-        // commitments the binding stage walks. Reuse the same y wire for
-        // these targets: each unified slot may be read only once.
-        let (left_statement, right_statement) = if extension.statement.is_some() {
-            (
-                preamble.left.statement_ky::<C::Profile>(dr, &y)?,
-                preamble.right.statement_ky::<C::Profile>(dr, &y)?,
-            )
-        } else {
-            (None, None)
-        };
-        let (left_binding, right_binding) = match (&extension.binding, &binding) {
-            (Some(_), Some(binding)) => {
-                // The children's nested extension stages the binding
-                // names, then the commitments of their nested batch it
-                // names. The last are the preamble's copies, which the
-                // child's `bind_endoscalar` claim below holds to the
-                // points its walk folded.
-                let bound = |child: &super::super::stages::points::ChildBinding<
+    // Get layer 1 folding challenges from the unified instance.
+    let mu = unified_output.mu.get_or_read(dr, allocator)?;
+    let fold_products = revdot::ClaimFolder::new(&mu);
+
+    // Assemble k(y) values from multiple sources. The ordering must match
+    // claims's iteration order for correct folding correspondence.
+    // Sources include:
+    // - Child c values from preamble (the children's final revdot claims)
+    // - The step's own application k(y), computed above
+    // - Unified k(y) evaluations from outer_error
+    // The statement circuit's k(y) values come straight from the
+    // preamble, as the application ones are above, and the
+    // binding circuit's from the children's nested extension stage
+    // commitments the binding stage walks. Reuse the same y wire for
+    // these targets: each unified slot may be read only once.
+    let (left_statement, right_statement) = if extension.statement.is_some() {
+        (
+            preamble.left.statement_ky::<C::Profile>(dr, &y)?,
+            preamble.right.statement_ky::<C::Profile>(dr, &y)?,
+        )
+    } else {
+        (None, None)
+    };
+    let (left_binding, right_binding) = match (&extension.binding, binding) {
+        (Some(_), Some(binding)) => {
+            // The children's nested extension stages the binding
+            // names, then the commitments of their nested batch it
+            // names. The last are the preamble's copies, which the
+            // child's `bind_endoscalar` claim below holds to the
+            // points its walk folded.
+            let bound =
+                |child: &super::super::stages::points::ChildBinding<
                     'dr,
                     D,
                     C::NestedCurve,
                     C::Profile,
                 >,
-                             inputs: &native_preamble::ProofInputs<'dr, D, C, HEADER_SIZE>| {
+                 inputs: &native_preamble::ProofInputs<'dr, D, C, HEADER_SIZE>| {
                     ky::native_bound::<C::Profile, _>(
                         |index| match index {
                             crate::internal::nested::RxIndex::ExtensionStage(j) => {
@@ -313,99 +347,94 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
                         |slot| inputs.online_points[slot].clone(),
                     )
                 };
-                (
-                    ky::binding_ky(dr, &y, &bound(&binding.left, &preamble.left))?,
-                    ky::binding_ky(dr, &y, &bound(&binding.right, &preamble.right))?,
-                )
-            }
-            _ => (None, None),
-        };
-        // The children's `bind_endoscalar` claims take their actual nested
-        // online walk points after the unified instance, so a point a
-        // child's binding circuit exposes is the one its walk folded. A
-        // profile without a nested online batch keeps the unified k(y)
-        // for them.
-        let left_bind_endoscalar =
-            preamble
-                .left
-                .bind_endoscalar_ky(dr, &y, &outer_error.left.unified)?;
-        let right_bind_endoscalar =
-            preamble
-                .right
-                .bind_endoscalar_ky(dr, &y, &outer_error.right.unified)?;
-        let left_online_helper = preamble.left.online_helper_ky(dr, &y)?;
-        let right_online_helper = preamble.right.online_helper_ky(dr, &y)?;
-        let ky = TwoProofKySource::new(
-            dr,
-            preamble.left.unified.c.clone(),
-            preamble.right.unified.c.clone(),
-            application_ky,
-            &outer_error.left,
-            &outer_error.right,
-            left_statement,
-            right_statement,
-            left_binding,
-            right_binding,
-            left_bind_endoscalar,
-            right_bind_endoscalar,
-            left_online_helper,
-            right_online_helper,
-        );
-        // The grid holds the claims' targets with the fold randomizer's: the
-        // target the inner error stage witnessed at the last node of each
-        // group, and zeros in the last group, whose claim holds for any
-        // randomizer.
-        let zero = Element::zero(dr);
-        let mut ky = revdot::randomized::<_, FP>(
-            ky_values::<C::Profile, _>(&ky),
-            zero.clone(),
-            inner_error.randomizer_c.clone(),
-            zero,
-        );
-
-        // Verify each group's layer 1 reduction. For each group, fold the
-        // inner error terms with the corresponding k(y) values and enforce the
-        // result matches the collapsed value witnessed in outer error.
-        for (i, error_terms) in inner_error.error_terms.iter().enumerate() {
-            let ky = FixedVec::from_fn(|_| ky.next().unwrap());
-
-            fold_products
-                .fold_inner::<FP>(dr, error_terms, &ky)?
-                .enforce_equal(dr, &outer_error.collapsed[i])?;
+            (
+                ky::binding_ky(dr, &y, &bound(&binding.left, &preamble.left))?,
+                ky::binding_ky(dr, &y, &bound(&binding.right, &preamble.right))?,
+            )
         }
+        _ => (None, None),
+    };
+    // The children's `bind_endoscalar` claims take their actual nested
+    // online walk points after the unified instance, so a point a
+    // child's binding circuit exposes is the one its walk folded. A
+    // profile without a nested online batch keeps the unified k(y)
+    // for them.
+    let left_bind_endoscalar =
+        preamble
+            .left
+            .bind_endoscalar_ky(dr, &y, &outer_error.left.unified)?;
+    let right_bind_endoscalar =
+        preamble
+            .right
+            .bind_endoscalar_ky(dr, &y, &outer_error.right.unified)?;
+    let left_online_helper = preamble.left.online_helper_ky(dr, &y)?;
+    let right_online_helper = preamble.right.online_helper_ky(dr, &y)?;
+    let ky = TwoProofKySource::new(
+        dr,
+        preamble.left.unified.c.clone(),
+        preamble.right.unified.c.clone(),
+        application_ky,
+        &outer_error.left,
+        &outer_error.right,
+        left_statement,
+        right_statement,
+        left_binding,
+        right_binding,
+        left_bind_endoscalar,
+        right_bind_endoscalar,
+        left_online_helper,
+        right_online_helper,
+    );
+    // The grid holds the claims' targets with the fold randomizer's: the
+    // target the inner error stage witnessed at the last node of each
+    // group, and zeros in the last group, whose claim holds for any
+    // randomizer.
+    let zero = Element::zero(dr);
+    let mut ky = revdot::randomized::<_, FP>(
+        ky_values::<C::Profile, _>(&ky),
+        zero.clone(),
+        inner_error.randomizer_c.clone(),
+        zero,
+    );
 
-        // The second folding layer uses its own challenge.
-        let mu_prime = unified_output.mu_prime.read(dr, allocator)?;
+    // Verify each group's layer 1 reduction. For each group, fold the
+    // inner error terms with the corresponding k(y) values and enforce the
+    // result matches the collapsed value witnessed in outer error.
+    for (i, error_terms) in inner_error.error_terms.iter().enumerate() {
+        let ky = FixedVec::from_fn(|_| ky.next().unwrap());
 
-        // Compute the final folded revdot claim c via layer 2 reduction.
-        // The collapsed values checked above are this layer's k(y) inputs.
-        {
-            let fold_products = revdot::ClaimFolder::new(&mu_prime);
-            let computed_c = fold_products.fold_outer::<FP>(
-                dr,
-                &outer_error.error_terms,
-                &outer_error.collapsed,
-            )?;
-
-            // Retrieve the witnessed c from the unified instance and mark it
-            // as covered by this circuit.
-            let witnessed_c = unified_output.c.receive(dr, allocator)?;
-
-            // Enforce witnessed_c == computed_c, except in the base case: the
-            // internal bootstrap step, the only step declaring `Dummy`
-            // inputs. There the prover may witness any c, which is what lets it
-            // fuse two synthesized proofs that do not verify; the resulting
-            // proof attests nothing in return.
-            crate::internal::deadlines::enforce_fold_claim(
-                dr,
-                allocator,
-                &is_base_case,
-                &witnessed_c,
-                &computed_c,
-            )?;
-        }
-
-        let (output, aux) = unified_output.finish(dr, allocator)?;
-        Ok(WithAux::new(output, aux))
+        fold_products
+            .fold_inner::<FP>(dr, error_terms, &ky)?
+            .enforce_equal(dr, &outer_error.collapsed[i])?;
     }
+
+    // The second folding layer uses its own challenge.
+    let mu_prime = unified_output.mu_prime.get_or_read(dr, allocator)?;
+
+    // Compute the final folded revdot claim c via layer 2 reduction.
+    // The collapsed values checked above are this layer's k(y) inputs.
+    {
+        let fold_products = revdot::ClaimFolder::new(&mu_prime);
+        let computed_c =
+            fold_products.fold_outer::<FP>(dr, &outer_error.error_terms, &outer_error.collapsed)?;
+
+        // Retrieve the witnessed c from the unified instance and mark it
+        // as covered by this circuit.
+        let witnessed_c = unified_output.c.receive(dr, allocator)?;
+
+        // Enforce witnessed_c == computed_c, except in the base case: the
+        // internal bootstrap step, the only step declaring `Dummy`
+        // inputs. There the prover may witness any c, which is what lets it
+        // fuse two synthesized proofs that do not verify; the resulting
+        // proof attests nothing in return.
+        crate::internal::deadlines::enforce_fold_claim(
+            dr,
+            allocator,
+            &is_base_case,
+            &witnessed_c,
+            &computed_c,
+        )?;
+    }
+
+    Ok(())
 }

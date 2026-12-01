@@ -487,6 +487,15 @@ impl<'dr, D: Driver<'dr>, A, T: Clone, W: Copy + Send + Sync> Slot<'dr, D, A, T,
         Ok(value)
     }
 
+    /// Reads the logical field, reusing its wire when an earlier operation
+    /// in the same fold already computed or received it.
+    pub(crate) fn get_or_read(&mut self, dr: &mut D, allocator: &mut A) -> Result<T> {
+        match &self.value {
+            Some(value) => Ok(value.clone()),
+            None => self.read(dr, allocator),
+        }
+    }
+
     /// Provides an internally computed value for this slot.
     ///
     /// Use when this circuit **computed** the value (e.g., squeezed a

@@ -204,49 +204,63 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
         let allocator = &mut Standard::new();
         let unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 
-        for (child, bound) in [
-            (&preamble.left, &binding.left),
-            (&preamble.right, &binding.right),
-        ] {
-            // Same order as nested::RxIndex::BRIDGES. These are the points
-            // the child's hash circuits absorbed, before its challenges, and
-            // its bridge hash, which they expose.
-            let absorbed: [_; nested::RxIndex::BRIDGES.len()] = [
-                &child.unified.bridge_preamble_commitment,
-                &child.unified.bridge_hash_commitment,
-                &child.unified.bridge_s_prime_commitment,
-                &child.unified.bridge_inner_error_commitment,
-                &child.unified.bridge_outer_error_commitment,
-                &child.unified.bridge_ab_commitment,
-                &child.unified.bridge_query_commitment,
-                &child.unified.bridge_f_commitment,
-                &child.unified.bridge_eval_commitment,
-            ];
-            for (walked, absorbed) in bound.bridges.iter().zip(absorbed) {
-                walked.enforce_equal(dr, absorbed)?;
-            }
-
-            bound
-                .challenges
-                .enforce_equal(dr, &child.unified.nested_challenges_commitment)?;
-
-            // The child's P_n as walked is the one its own bind_endoscalar
-            // pinned to its instance.
-            bound
-                .p
-                .enforce_equal(dr, &child.unified.nested_p_commitment)?;
-            bound
-                .a
-                .enforce_equal(dr, &child.unified.nested_a_commitment)?;
-            bound
-                .b
-                .enforce_equal(dr, &child.unified.nested_b_commitment)?;
-            bound
-                .registry_xy
-                .enforce_equal(dr, &child.unified.nested_registry_xy_commitment)?;
-        }
-
+        bind_children(dr, &preamble, &binding)?;
         let (output, aux) = unified_output.finish(dr, allocator)?;
         Ok(WithAux::new(output, aux))
     }
+}
+
+/// Match the commitments seen by the parent walk to each child's public fields.
+pub(in crate::internal::native) fn bind_children<'dr, D, C, const H: usize>(
+    dr: &mut D,
+    preamble: &super::super::stages::preamble::Output<'dr, D, C, H>,
+    binding: &super::super::stages::points::Binding<'dr, D, C::NestedCurve, C::Profile>,
+) -> Result<()>
+where
+    C: ProfiledCycle,
+    D: Driver<'dr, F = C::CircuitField>,
+{
+    for (child, bound) in [
+        (&preamble.left, &binding.left),
+        (&preamble.right, &binding.right),
+    ] {
+        // Same order as nested::RxIndex::BRIDGES. These are the points
+        // the child's hash circuits absorbed, before its challenges, and
+        // its bridge hash, which they expose.
+        let absorbed: [_; nested::RxIndex::BRIDGES.len()] = [
+            &child.unified.bridge_preamble_commitment,
+            &child.unified.bridge_hash_commitment,
+            &child.unified.bridge_s_prime_commitment,
+            &child.unified.bridge_inner_error_commitment,
+            &child.unified.bridge_outer_error_commitment,
+            &child.unified.bridge_ab_commitment,
+            &child.unified.bridge_query_commitment,
+            &child.unified.bridge_f_commitment,
+            &child.unified.bridge_eval_commitment,
+        ];
+        for (walked, absorbed) in bound.bridges.iter().zip(absorbed) {
+            walked.enforce_equal(dr, absorbed)?;
+        }
+
+        bound
+            .challenges
+            .enforce_equal(dr, &child.unified.nested_challenges_commitment)?;
+
+        // The child's P_n as walked is the one its own bind_endoscalar
+        // pinned to its instance.
+        bound
+            .p
+            .enforce_equal(dr, &child.unified.nested_p_commitment)?;
+        bound
+            .a
+            .enforce_equal(dr, &child.unified.nested_a_commitment)?;
+        bound
+            .b
+            .enforce_equal(dr, &child.unified.nested_b_commitment)?;
+        bound
+            .registry_xy
+            .enforce_equal(dr, &child.unified.nested_registry_xy_commitment)?;
+    }
+
+    Ok(())
 }

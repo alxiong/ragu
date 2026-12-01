@@ -83,7 +83,6 @@
 //! [`build`]: crate::internal::nested::claims::build
 //! [`ChildOutput::nested_instance`]: stages::preamble::ChildOutput::nested_instance
 
-use alloc::vec::Vec;
 use core::marker::PhantomData;
 
 use ragu_circuits::{
@@ -107,7 +106,6 @@ use crate::{
     header::NUM_ONLINE_FP_POLYS,
     internal::{
         ky,
-        native::RxIndex,
         nested::{
             RevdotParameters,
             claims::{TwoProofKySource, ky_values},
@@ -135,55 +133,8 @@ where
     C: Affine,
     P: Profile,
 {
-    let common::Loaded {
-        points,
-        preamble,
-        s_prime,
-        inner_error,
-        ab,
-        query,
-        f,
-        ..
-    } = stages;
-    // The held copies, in the order `compute_p` accumulates the points.
-    let mut held: Vec<&Point<'dr, D, C>> = Vec::with_capacity(points.inputs.len());
-    for child in [&preamble.left, &preamble.right] {
-        held.extend(RxIndex::all::<P>().into_iter().map(|id| &child[id]));
-        held.extend([
-            &child.stashed_ab_a,
-            &child.stashed_ab_b,
-            &child.stashed_registry_xy,
-            &child.stashed_p,
-        ]);
-    }
-    held.extend([
-        &s_prime.registry_wx0,
-        &s_prime.registry_wx1,
-        &s_prime.native_application,
-        &preamble.application_stage,
-        &inner_error.registry_wy,
-        &ab.a,
-        &ab.b,
-        &query.registry_xy,
-        &s_prime.randomizer_a,
-        &s_prime.randomizer_b,
-        &f.native_mask,
-    ]);
-    // The online slots, in slot order: the children's exported polynomials
-    // as the left and right slots, then the step's own.
-    for child in [&preamble.left, &preamble.right] {
-        held.extend(child.stashed_online_commitments.iter());
-    }
-    held.extend(preamble.online_commitments.iter());
-    held.extend(
-        preamble
-            .online_points
-            .iter()
-            .chain(s_prime.online_points.iter())
-            .chain(ab.online_points.iter())
-            .chain(query.online_points.iter()),
-    );
-
+    let held = super::super::fold::batch_points(stages);
+    let points = &stages.points;
     assert_eq!(
         held.len(),
         points.inputs.len(),
@@ -194,7 +145,7 @@ where
     }
 
     // The walk starts from the commitment of f.
-    points.initial.enforce_equal(dr, &f.native_f)
+    points.initial.enforce_equal(dr, &stages.f.native_f)
 }
 
 /// Circuit binding the nested instance to its stages and verifying the nested fold.
@@ -232,18 +183,7 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
     ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, Self::Aux<'source>>>> {
         let (dr, stages) = common::load_all(dr, &witness)?;
 
-        use crate::internal::{deadlines::before, transcript};
-        before::<transcript::W>().bind(dr, |b| b.value("nested.preamble", &stages.preamble))?;
-        before::<transcript::Y>().bind(dr, |b| b.value("nested.s_prime", &stages.s_prime))?;
-        before::<transcript::Mu>()
-            .bind(dr, |b| b.value("nested.inner_error", &stages.inner_error))?;
-        before::<transcript::MuPrime>()
-            .bind(dr, |b| b.value("nested.outer_error", &stages.outer_error))?;
-        before::<transcript::X>().bind(dr, |b| b.value("nested.ab", &stages.ab))?;
-        before::<transcript::Alpha>().bind(dr, |b| b.value("nested.query", &stages.query))?;
-        before::<transcript::U>().bind(dr, |b| b.value("nested.f", &stages.f))?;
-        before::<transcript::PreBeta>().bind(dr, |b| b.value("nested.eval", &stages.eval))?;
-
+        super::super::fold::bind_inputs(dr, &stages)?;
         // The walk's contracts: points on the curve, and the endoscalar
         // stage's bit wires bits with its product wires the products of those
         // bits, each gadget re-emitted on the stage's wires.
@@ -256,151 +196,169 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
         let allocator = &mut Standard::new();
         let mut unified = unified::OutputBuilder::new(witness.map(|w| w.instance));
 
-        // The lifted challenges a parent opens this step at.
-        let lifts = &stages.challenges;
-        let x: ChallengeX<_> = lifts.lift();
-        let y: ChallengeY<_> = lifts.lift();
-        let u: ChallengeU<_> = lifts.lift();
-        unified.x.receive(dr, allocator)?.enforce_equal(dr, &x)?;
-        unified.y.receive(dr, allocator)?.enforce_equal(dr, &y)?;
-        unified.u.receive(dr, allocator)?.enforce_equal(dr, &u)?;
-
-        // The commitments a parent endoscales, in `unified` order.
         let last_interstitial = stages
             .points
             .interstitials
             .last()
             .expect("every walk has at least one interstitial");
-        let held = super::super::unified::Export::ALL.map(|role| {
-            use super::super::unified::Export::*;
-            match role {
-                Preamble => &stages.s_prime.native_preamble,
-                InnerError => &stages.inner_error.native_inner_error,
-                OuterError => &stages.outer_error.native_outer_error,
-                Query => &stages.query.native_query,
-                Eval => &stages.eval.native_eval,
-                A => &stages.ab.a,
-                B => &stages.ab.b,
-                RegistryXY => &stages.query.registry_xy,
-                P => last_interstitial,
-                PointsBinding => &stages.preamble.native_points_binding,
-                PointsPreamble => &stages.preamble.native_points_preamble,
-                PointsRegistryWx => &stages.s_prime.native_points_registry_wx,
-                PointsAb => &stages.ab.native_points_ab,
-                PointsF => &stages.f.native_points_f,
-                Online0 => &stages.preamble.online_commitments[0],
-                Online1 => &stages.preamble.online_commitments[1],
-            }
-        });
-        // The bridge-hash stage holds the step's own last online commitment,
-        // the one the preamble holds and w absorbed.
-        stages.bridge_hash.o1.enforce_equal(
-            dr,
-            &stages.preamble.online_commitments[NUM_ONLINE_FP_POLYS - 1],
-        )?;
-
-        let exported = unified.exported.receive(dr, allocator)?;
-        for (instance, stage) in exported.iter().zip(held) {
-            instance.enforce_equal(dr, stage)?;
-        }
-
-        // Evaluate the children's instance copies at this step's challenge
-        // stage y_n, which is also bound to the public copy above.
-        let y = &y;
-        let left_unified = stages.preamble.left.nested_instance().ky(dr, y)?;
-        let right_unified = stages.preamble.right.nested_instance().ky(dr, y)?;
-        // The binding circuit's k(y): the k(y) of the children's native
-        // extension stages it names, then of their own online slots it
-        // names, as the bridge preamble holds them. A profile without a
-        // binding computes nothing here.
-        let left_binding = ky::binding_ky(dr, y, &stages.preamble.left.bound())?;
-        let right_binding = ky::binding_ky(dr, y, &stages.preamble.right.bound())?;
-        // The children's `compute_v` claims take the online helper's
-        // values and the online batch's commitments after the unified
-        // instance. A profile that exports none of them keeps the unified
-        // k(y).
-        let (left_compute_v, left_online_helper) = ky::nested_online_ky::<_, _, P>(
-            dr,
-            y,
-            &stages.preamble.left.nested_instance(),
-            &left_unified,
-            &stages.preamble.left.online_values,
-            &ky::native_online_stages::<P, _>(|index| stages.preamble.left[index].clone()),
-            &stages.preamble.left.online_points,
-            &stages.preamble.left.mesh,
-        )?;
-        let (right_compute_v, right_online_helper) = ky::nested_online_ky::<_, _, P>(
-            dr,
-            y,
-            &stages.preamble.right.nested_instance(),
-            &right_unified,
-            &stages.preamble.right.online_values,
-            &ky::native_online_stages::<P, _>(|index| stages.preamble.right[index].clone()),
-            &stages.preamble.right.online_points,
-            &stages.preamble.right.mesh,
-        )?;
-        let ky = TwoProofKySource::new(
-            dr,
-            stages.preamble.left.nested.c.clone(),
-            stages.preamble.right.nested.c.clone(),
-            left_unified,
-            right_unified,
-            left_compute_v,
-            right_compute_v,
-            left_online_helper,
-            right_online_helper,
-            left_binding,
-            right_binding,
-        );
-        // The grid holds the claims' targets with the fold randomizer's.
-        let zero = Element::zero(dr);
-        let mut ky = revdot::randomized::<_, RevdotParameters<P>>(
-            ky_values::<P, _>(&ky),
-            zero.clone(),
-            stages.inner_error.randomizer_c.clone(),
-            zero,
-        );
-
-        // Layer 1: each group's fold must be the collapsed value witnessed.
-        let mu: ChallengeMu<_> = lifts.lift();
-        let fold = revdot::ClaimFolder::new(&mu);
-        for (error_terms, collapsed) in stages
-            .inner_error
-            .error_terms
-            .iter()
-            .zip(stages.outer_error.collapsed.iter())
-        {
-            let ky = FixedVec::from_fn(|_| ky.next().expect("the grid holds every node"));
-            fold.fold_inner::<RevdotParameters<P>>(dr, error_terms, &ky)?
-                .enforce_equal(dr, collapsed)?;
-        }
-
-        // Layer 2: the fold of the collapsed values is c_n, outside the base
-        // case.
-        let mu_prime: ChallengeMuPrime<_> = lifts.lift();
-        let fold = revdot::ClaimFolder::new(&mu_prime);
-        let computed_c = fold.fold_outer::<RevdotParameters<P>>(
-            dr,
-            &stages.outer_error.error_terms,
-            &stages.outer_error.collapsed,
-        )?;
-        let witnessed_c = unified.c.receive(dr, allocator)?;
-        let is_base_case =
-            stages
-                .challenges
-                .base_case
-                .lift
-                .is_equal(dr, allocator, &Element::one())?;
-        dr.protocol_guard(is_base_case.wire());
-        crate::internal::deadlines::enforce_fold_claim(
-            dr,
-            allocator,
-            &is_base_case,
-            &witnessed_c,
-            &computed_c,
-        )?;
+        enforce_claims(dr, &stages, last_interstitial, allocator, &mut unified)?;
 
         let (output, instance) = unified.finish(dr, allocator)?;
         Ok(WithAux::new(output, instance))
     }
+}
+
+/// Check both layers of the recursive claim and bind the supplied batch result
+/// to its ordered public export. The caller supplies the checked walk result.
+pub(in crate::internal::nested) fn enforce_claims<'dr, D, C, P>(
+    dr: &mut D,
+    stages: &common::Loaded<'dr, D, C, P>,
+    walked: &Point<'dr, D, C>,
+    allocator: &mut Standard<D::Extra>,
+    unified: &mut unified::OutputBuilder<'dr, D, Standard<D::Extra>, C>,
+) -> Result<()>
+where
+    D: Driver<'dr, F = C::Base>,
+    C: Affine,
+    P: Profile,
+{
+    // The lifted challenges a parent opens this step at.
+    let lifts = &stages.challenges;
+    let x: ChallengeX<_> = lifts.lift();
+    let y: ChallengeY<_> = lifts.lift();
+    let u: ChallengeU<_> = lifts.lift();
+    unified.x.receive(dr, allocator)?.enforce_equal(dr, &x)?;
+    unified.y.receive(dr, allocator)?.enforce_equal(dr, &y)?;
+    unified.u.receive(dr, allocator)?.enforce_equal(dr, &u)?;
+
+    // The commitments a parent endoscales, in `unified` order.
+    let held = super::super::unified::Export::ALL.map(|role| {
+        use super::super::unified::Export::*;
+        match role {
+            Preamble => &stages.s_prime.native_preamble,
+            InnerError => &stages.inner_error.native_inner_error,
+            OuterError => &stages.outer_error.native_outer_error,
+            Query => &stages.query.native_query,
+            Eval => &stages.eval.native_eval,
+            A => &stages.ab.a,
+            B => &stages.ab.b,
+            RegistryXY => &stages.query.registry_xy,
+            P => walked,
+            PointsBinding => &stages.preamble.native_points_binding,
+            PointsPreamble => &stages.preamble.native_points_preamble,
+            PointsRegistryWx => &stages.s_prime.native_points_registry_wx,
+            PointsAb => &stages.ab.native_points_ab,
+            PointsF => &stages.f.native_points_f,
+            Online0 => &stages.preamble.online_commitments[0],
+            Online1 => &stages.preamble.online_commitments[1],
+        }
+    });
+    // The bridge-hash stage holds the step's own last online commitment,
+    // the one the preamble holds and w absorbed.
+    stages.bridge_hash.o1.enforce_equal(
+        dr,
+        &stages.preamble.online_commitments[NUM_ONLINE_FP_POLYS - 1],
+    )?;
+
+    let exported = unified.exported.receive(dr, allocator)?;
+    for (instance, stage) in exported.iter().zip(held) {
+        instance.enforce_equal(dr, stage)?;
+    }
+
+    // Evaluate the children's instance copies at this step's challenge
+    // stage y_n, which is also bound to the public copy above.
+    let y = &y;
+    let left_unified = stages.preamble.left.nested_instance().ky(dr, y)?;
+    let right_unified = stages.preamble.right.nested_instance().ky(dr, y)?;
+    // The binding circuit's k(y): the k(y) of the children's native
+    // extension stages it names, then of their own online slots it
+    // names, as the bridge preamble holds them. A profile without a
+    // binding computes nothing here.
+    let left_binding = ky::binding_ky(dr, y, &stages.preamble.left.bound())?;
+    let right_binding = ky::binding_ky(dr, y, &stages.preamble.right.bound())?;
+    // The children's `compute_v` claims take the online helper's
+    // values and the online batch's commitments after the unified
+    // instance. A profile that exports none of them keeps the unified
+    // k(y).
+    let (left_compute_v, left_online_helper) = ky::nested_online_ky::<_, _, P>(
+        dr,
+        y,
+        &stages.preamble.left.nested_instance(),
+        &left_unified,
+        &stages.preamble.left.online_values,
+        &ky::native_online_stages::<P, _>(|index| stages.preamble.left[index].clone()),
+        &stages.preamble.left.online_points,
+        &stages.preamble.left.mesh,
+    )?;
+    let (right_compute_v, right_online_helper) = ky::nested_online_ky::<_, _, P>(
+        dr,
+        y,
+        &stages.preamble.right.nested_instance(),
+        &right_unified,
+        &stages.preamble.right.online_values,
+        &ky::native_online_stages::<P, _>(|index| stages.preamble.right[index].clone()),
+        &stages.preamble.right.online_points,
+        &stages.preamble.right.mesh,
+    )?;
+    let ky = TwoProofKySource::new(
+        dr,
+        stages.preamble.left.nested.c.clone(),
+        stages.preamble.right.nested.c.clone(),
+        left_unified,
+        right_unified,
+        left_compute_v,
+        right_compute_v,
+        left_online_helper,
+        right_online_helper,
+        left_binding,
+        right_binding,
+    );
+    // The grid holds the claims' targets with the fold randomizer's.
+    let zero = Element::zero(dr);
+    let mut ky = revdot::randomized::<_, RevdotParameters<P>>(
+        ky_values::<P, _>(&ky),
+        zero.clone(),
+        stages.inner_error.randomizer_c.clone(),
+        zero,
+    );
+
+    // Layer 1: each group's fold must be the collapsed value witnessed.
+    let mu: ChallengeMu<_> = lifts.lift();
+    let fold = revdot::ClaimFolder::new(&mu);
+    for (error_terms, collapsed) in stages
+        .inner_error
+        .error_terms
+        .iter()
+        .zip(stages.outer_error.collapsed.iter())
+    {
+        let ky = FixedVec::from_fn(|_| ky.next().expect("the grid holds every node"));
+        fold.fold_inner::<RevdotParameters<P>>(dr, error_terms, &ky)?
+            .enforce_equal(dr, collapsed)?;
+    }
+
+    // Layer 2: the fold of the collapsed values is c_n, outside the base
+    // case.
+    let mu_prime: ChallengeMuPrime<_> = lifts.lift();
+    let fold = revdot::ClaimFolder::new(&mu_prime);
+    let computed_c = fold.fold_outer::<RevdotParameters<P>>(
+        dr,
+        &stages.outer_error.error_terms,
+        &stages.outer_error.collapsed,
+    )?;
+    let witnessed_c = unified.c.receive(dr, allocator)?;
+    let is_base_case = stages
+        .challenges
+        .base_case
+        .lift
+        .is_equal(dr, allocator, &Element::one())?;
+    dr.protocol_guard(is_base_case.wire());
+    crate::internal::deadlines::enforce_fold_claim(
+        dr,
+        allocator,
+        &is_base_case,
+        &witnessed_c,
+        &computed_c,
+    )?;
+
+    Ok(())
 }

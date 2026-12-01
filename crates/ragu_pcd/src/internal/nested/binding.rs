@@ -168,10 +168,29 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
     circuit: &MultiStage<C::Base, R, collapse::Circuit<C, R, P>>,
     roles: &[(TypeId, RxIndex)],
 ) -> Result<()> {
+    check_relation::<C, R, P, _>(circuit, roles, 5 + 2 * Export::ALL.len(), true)
+}
+
+/// A monolithic walk computes its final export directly on the source wire.
+/// All absorbed bridge coordinates still need an on-time committed home.
+pub(super) fn check_relation<
+    C: Affine,
+    R: Rank,
+    P: Profile,
+    S: ragu_circuits::staging::MultiStageCircuit<C::Base, R>,
+>(
+    circuit: &MultiStage<C::Base, R, S>,
+    roles: &[(TypeId, RxIndex)],
+    width: usize,
+    staged_walk: bool,
+) -> Result<()> {
     ragu_circuits::paging::check_guarded_claim(circuit, "c")?;
     let mut pairs = Vec::new();
     let mut links = Vec::new();
     for (index, role) in Export::ALL.into_iter().enumerate() {
+        if !staged_walk && role == Export::P {
+            continue;
+        }
         let (stage, coords) = field::<C, R, P>(role)?;
         let (_, bridge) = roles.iter().find(|(ty, _)| *ty == stage).ok_or_else(|| {
             Error::Initialization("bridge field has no registered commitment identity".into())
@@ -199,7 +218,7 @@ pub(super) fn check<C: Affine, R: Rank, P: Profile>(
             stage::<_, R, stages::eval::Stage<C, R, P>, PreBeta>("nested.eval")?,
         ],
     )?;
-    check_stage_bindings(circuit, 5 + 2 * Export::ALL.len(), &pairs)?;
+    check_stage_bindings(circuit, width, &pairs)?;
     check_availability(&links)?;
     let fold = Bindings(links);
     use Export::{

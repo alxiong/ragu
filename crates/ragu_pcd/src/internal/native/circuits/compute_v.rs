@@ -262,99 +262,15 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
         })?;
         let mut unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 
-        // Extract the endoscalar. The extraction routine decomposes with its
-        // own allocator, so it adds no spare wires to the pool.
-        let pre_beta = unified_output.pre_beta.read(dr, allocator)?;
-        let pre_beta = EndoscalarChallenge::from_element(dr, pre_beta.into_inner())?;
-        let beta_endo = Endoscalar::extract(pre_beta);
-
-        // Retrieve Fiat-Shamir challenges from the unified instance.
-        let w = unified_output.w.read(dr, allocator)?;
-        let y = unified_output.y.read(dr, allocator)?;
-        let z = unified_output.z.read(dr, allocator)?;
-        let x = unified_output.x.read(dr, allocator)?;
-
-        // Compute t(xz), the vanishing polynomial evaluated at xz.
-        let x = x.try_map(|x| x.enforce_invertible(dr))?;
-        let z = z.try_map(|z| z.enforce_invertible(dr))?;
-        let txz = dr.routine(
-            Evaluate::<R>::new(),
-            (x.clone().into_inner(), z.clone().into_inner()),
+        evaluate::<D, C, R, HEADER_SIZE>(
+            dr,
+            allocator,
+            &mut unified_output,
+            &preamble,
+            &query,
+            eval,
+            &online_fold,
         )?;
-
-        // Verify v: compute the expected value and constrain it to match the
-        // unified instance. This binds the prover's polynomial commitments to
-        // the claimed evaluation.
-        {
-            // Step 1: Compute a(xz) and b(x) via two-layer revdot folding.
-            // These aggregate all evaluation claims into a single pair.
-            let (computed_ax, computed_bx) = {
-                let mu = unified_output.mu.read(dr, allocator)?;
-                let mu_prime = unified_output.mu_prime.read(dr, allocator)?;
-
-                compute_axbx::<_, C::Profile, RevdotParameters<C::Profile>>(
-                    dr, &query, &z, &txz, &mu, &mu_prime,
-                )?
-            };
-
-            // Step 2: Compute f(u) by accumulating quotient terms.
-            // f(u) = sum_i alpha^{n-1-i} * (p_i(u) - v_i) / (u - x_i)
-            // (Horner accumulation: first query receives highest alpha power)
-            let fu = {
-                let alpha = unified_output.alpha.read(dr, allocator)?;
-                let u = unified_output.u.read(dr, allocator)?;
-                let denominators = Denominators::new(dr, &u, &w, &x, &y, &z, &preamble)?;
-                let mut horner = Horner::new(&alpha);
-                crate::profile::online::circuit::append_quotients(
-                    dr,
-                    &mut horner,
-                    poly_queries(
-                        eval,
-                        &query,
-                        &preamble,
-                        &denominators,
-                        &computed_ax,
-                        &computed_bx,
-                    ),
-                )?;
-                let mut fu = horner.finish(dr);
-                if !C::Profile::NATIVE_ONLINE.is_empty() {
-                    fu = crate::profile::online::circuit::mul_pow(
-                        dr,
-                        &fu,
-                        &alpha,
-                        C::Profile::NATIVE_ONLINE.openings.len(),
-                    )?
-                    .add(dr, &online_fold[0]);
-                }
-                fu
-            };
-
-            // Step 3: Compute v = f(u) + beta * eval via Horner accumulation.
-            // This combines f(u) with the evaluation component polynomials.
-            let computed_v = {
-                let effective_beta = beta_endo.lift(dr)?;
-                let mut horner = Horner::new(&effective_beta);
-                fu.write(dr, &mut horner)?;
-                eval.write(dr, &mut horner)?;
-                let mut value = horner.finish(dr);
-                if !C::Profile::NATIVE_ONLINE.is_empty() {
-                    value = crate::profile::online::circuit::mul_pow(
-                        dr,
-                        &value,
-                        &effective_beta,
-                        C::Profile::NATIVE_ONLINE.polynomials.len(),
-                    )?
-                    .add(dr, &online_fold[1]);
-                }
-                value
-            };
-
-            // Constrain v: the computed value must equal the claimed v in the
-            // unified instance. This is enforced when finish() serializes the output.
-            unified_output.v.provide(computed_v);
-        }
-
         // The online batches' exports join the instance for the parent.
         let (unified, aux) = unified_output.finish_no_suffix(dr, allocator)?;
         let output = Output {
@@ -380,6 +296,117 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
         let zero = Element::zero(dr);
         Ok(WithAux::new(WithSuffix::new(output, zero), aux))
     }
+}
+
+/// Check the batched evaluation using the transcript fields of this fold.
+pub(in crate::internal::native) fn evaluate<'dr, D, C, R, const HEADER_SIZE: usize>(
+    dr: &mut D,
+    allocator: &mut Standard<D::Extra>,
+    unified_output: &mut OutputBuilder<'dr, D, Standard<D::Extra>, C>,
+    preamble: &native_preamble::Output<'dr, D, C, HEADER_SIZE>,
+    query: &native_query::Output<'dr, D, C::Profile>,
+    eval: &native_eval::Evaluations<'dr, D, C::Profile>,
+    online_fold: &FixedVec<Element<'dr, D>, Present<C::Profile, Native, 2>>,
+) -> Result<Endoscalar<'dr, D>>
+where
+    C: ProfiledCycle,
+    R: Rank,
+    D: Driver<'dr, F = C::CircuitField>,
+{
+    // Extract the endoscalar. The extraction routine decomposes with its
+    // own allocator, so it adds no spare wires to the pool.
+    let pre_beta = unified_output.pre_beta.get_or_read(dr, allocator)?;
+    let pre_beta = EndoscalarChallenge::from_element(dr, pre_beta.into_inner())?;
+    let beta_endo = Endoscalar::extract(pre_beta);
+
+    // Retrieve Fiat-Shamir challenges from the unified instance.
+    let w = unified_output.w.get_or_read(dr, allocator)?;
+    let y = unified_output.y.get_or_read(dr, allocator)?;
+    let z = unified_output.z.get_or_read(dr, allocator)?;
+    let x = unified_output.x.get_or_read(dr, allocator)?;
+
+    // Compute t(xz), the vanishing polynomial evaluated at xz.
+    let x = x.try_map(|x| x.enforce_invertible(dr))?;
+    let z = z.try_map(|z| z.enforce_invertible(dr))?;
+    let txz = dr.routine(
+        Evaluate::<R>::new(),
+        (x.clone().into_inner(), z.clone().into_inner()),
+    )?;
+
+    // Verify v: compute the expected value and constrain it to match the
+    // unified instance. This binds the prover's polynomial commitments to
+    // the claimed evaluation.
+    {
+        // Step 1: Compute a(xz) and b(x) via two-layer revdot folding.
+        // These aggregate all evaluation claims into a single pair.
+        let (computed_ax, computed_bx) = {
+            let mu = unified_output.mu.get_or_read(dr, allocator)?;
+            let mu_prime = unified_output.mu_prime.get_or_read(dr, allocator)?;
+
+            compute_axbx::<_, C::Profile, RevdotParameters<C::Profile>>(
+                dr, query, &z, &txz, &mu, &mu_prime,
+            )?
+        };
+
+        // Step 2: Compute f(u) by accumulating quotient terms.
+        // f(u) = sum_i alpha^{n-1-i} * (p_i(u) - v_i) / (u - x_i)
+        // (Horner accumulation: first query receives highest alpha power)
+        let fu = {
+            let alpha = unified_output.alpha.get_or_read(dr, allocator)?;
+            let u = unified_output.u.get_or_read(dr, allocator)?;
+            let denominators = Denominators::new(dr, &u, &w, &x, &y, &z, preamble)?;
+            let mut horner = Horner::new(&alpha);
+            crate::profile::online::circuit::append_quotients(
+                dr,
+                &mut horner,
+                poly_queries(
+                    eval,
+                    query,
+                    preamble,
+                    &denominators,
+                    &computed_ax,
+                    &computed_bx,
+                ),
+            )?;
+            let mut fu = horner.finish(dr);
+            if !C::Profile::NATIVE_ONLINE.is_empty() {
+                fu = crate::profile::online::circuit::mul_pow(
+                    dr,
+                    &fu,
+                    &alpha,
+                    C::Profile::NATIVE_ONLINE.openings.len(),
+                )?
+                .add(dr, &online_fold[0]);
+            }
+            fu
+        };
+
+        // Step 3: Compute v = f(u) + beta * eval via Horner accumulation.
+        // This combines f(u) with the evaluation component polynomials.
+        let computed_v = {
+            let effective_beta = beta_endo.lift(dr)?;
+            let mut horner = Horner::new(&effective_beta);
+            fu.write(dr, &mut horner)?;
+            eval.write(dr, &mut horner)?;
+            let mut value = horner.finish(dr);
+            if !C::Profile::NATIVE_ONLINE.is_empty() {
+                value = crate::profile::online::circuit::mul_pow(
+                    dr,
+                    &value,
+                    &effective_beta,
+                    C::Profile::NATIVE_ONLINE.polynomials.len(),
+                )?
+                .add(dr, &online_fold[1]);
+            }
+            value
+        };
+
+        // Constrain v: the computed value must equal the claimed v in the
+        // unified instance. This is enforced when finish() serializes the output.
+        unified_output.v.provide(computed_v);
+    }
+
+    Ok(beta_endo)
 }
 
 /// Denominators for a single child proof evaluation points.

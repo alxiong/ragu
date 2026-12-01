@@ -241,7 +241,7 @@ pub enum Target {
 }
 
 impl Target {
-    fn extra<P: Profile>(self, header: usize) -> usize {
+    pub(crate) fn extra<P: Profile>(self, header: usize) -> usize {
         use online::stages::{
             MeshPresent, Native, Nested, PhaseCoordinatesLen, PolynomialsLen, Present,
         };
@@ -1809,6 +1809,91 @@ impl<F: Field, R: Rank> Prover<F, R> {
         }
         Ok(())
     }
+}
+
+/// Validate the complete public output and all transcript events on one
+/// recording, before any physical page assignment.
+pub(crate) fn check_source_public<
+    F: Field,
+    R: Rank,
+    S: ragu_circuits::staging::MultiStageCircuit<F, R>,
+>(
+    source: &MultiStage<F, R, S>,
+    nested: bool,
+    extra: usize,
+) -> Result<()> {
+    let mut schema = Vec::new();
+    if nested {
+        nested::unified::Coverage::default()
+            .for_each_slot(|name, _, width| schema.push((name, width)));
+    } else {
+        native::unified::Coverage::default()
+            .for_each_slot(|name, _, width| schema.push((name, width)));
+    }
+    let events = if nested {
+        Vec::new()
+    } else {
+        [Circuit::Hashes1.transcript(), Circuit::Hashes2.transcript()].concat()
+    };
+    let owners =
+        ragu_circuits::paging::check_public_transcript(source, &schema, extra, !nested, &events)?;
+    if !owners
+        .iter()
+        .copied()
+        .eq(schema.iter().map(|&(name, _)| name))
+    {
+        return Err(Error::Initialization(
+            "incomplete monolithic fold output".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Record and cut the two single-program folds at the given recursive input
+/// shape. Each side gets a fresh registry containing only the checked pages.
+/// The two page counts and carry capacity are census inputs.
+#[cfg(feature = "test-utils")]
+pub fn monolithic_fold_census<
+    C: super::ProfiledCycle,
+    R: Rank,
+    const H: usize,
+    const CAPACITY: usize,
+>(
+    params: &C::Params,
+    application_steps: usize,
+    counts: [usize; 2],
+) -> Result<[ragu_circuits::paging::PagingReport; 2]> {
+    fn cut<F: Field, R: Rank, S: Pageable<F, R>>(
+        source: MultiStage<F, R, S>,
+        count: usize,
+    ) -> Result<ragu_circuits::paging::PagingReport> {
+        let checked = Pages::cut(source, count)?.check()?;
+        let mut registry = RegistryBuilder::<F, R>::new();
+        for i in 0..count - 1 {
+            registry = registry.register_internal_circuit(checked.page(i))?;
+        }
+        registry = registry.register_internal_circuit(checked.last())?;
+        if registry.num_internal_circuits() != count {
+            return Err(Error::Initialization(
+                "monolithic fold registry count".into(),
+            ));
+        }
+        Ok(checked.pages().report().clone())
+    }
+    use ragu_primitives::vec::ConstLen;
+    let domain = native::total_circuit_counts::<C::Profile>(application_steps).1;
+    let native = MultiStage::new(native::fold::Relation::<C, R, H, ConstLen<CAPACITY>>::new(
+        params, domain,
+    ));
+    let nested = MultiStage::new(nested::fold::Relation::<
+        C::HostCurve,
+        R,
+        C::Profile,
+        ConstLen<CAPACITY>,
+    >::new());
+    native::fold::check(&native)?;
+    nested::fold::check(&nested)?;
+    Ok([cut(native, counts[0])?, cut(nested, counts[1])?])
 }
 
 /// Pack and register each complete fold in its own empty registry at the
