@@ -71,6 +71,7 @@ use rand::CryptoRng;
 use udon::field::Field;
 
 mod recipe;
+mod targets;
 
 use super::{Extension, ExtensionRxs, PageCount, PageCounts, Profile, Registration, online};
 use crate::internal::{native, nested};
@@ -646,6 +647,8 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
 pub struct Registrar<'params, F: Field, R: Rank> {
     source: Option<Source<F, R>>,
     recipe: Option<recipe::Recipe>,
+    registered: Vec<Circuit>,
+    check_targets: fn(&[Circuit]) -> Result<()>,
     loaded: fn(Circuit) -> Result<Vec<StageId>>,
     placements: Vec<Placement>,
     schema: Vec<(&'static str, usize)>,
@@ -845,6 +848,12 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         Registrar {
             source: None,
             recipe: None,
+            registered: Vec::new(),
+            check_targets: if nested {
+                targets::nested::<P>
+            } else {
+                targets::native::<P>
+            },
             loaded: if nested {
                 |circuit| {
                     nested::claims::pageable(circuit)
@@ -940,6 +949,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
 
     /// Close the ownership ledger once all fold circuits have registered.
     pub(crate) fn finish_fold(self) -> Result<Plans<F>> {
+        (self.check_targets)(&self.registered)?;
         if self
             .recipe
             .as_ref()
@@ -1025,6 +1035,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             let (interval, compiled) =
                 source.section(&circuit, &(self.loaded)(which)?, !S::PAGED, pin)?;
             self.plans.intervals.push(interval);
+            self.registered.push(which);
             compiled
         } else {
             None

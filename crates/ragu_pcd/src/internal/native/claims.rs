@@ -118,7 +118,7 @@ impl<'m, 'rx, P: Profile, F: Field, R: Rank, B: ragu_backend::Backend>
 }
 
 /// The polynomial of a pageable circuit's own slot.
-fn own(circuit: paging::Circuit) -> RxIndex {
+pub(crate) fn own(circuit: paging::Circuit) -> RxIndex {
     match circuit {
         paging::Circuit::Hashes1 => RxIndex::Hashes1,
         paging::Circuit::Hashes2 => RxIndex::Hashes2,
