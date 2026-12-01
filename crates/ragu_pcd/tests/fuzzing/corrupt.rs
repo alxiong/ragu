@@ -528,7 +528,7 @@ pub enum Corruption<C: Cycle> {
     NegateBridgeCommitment(BridgeCommitment),
     /// Negate the exported challenge binding, moving its $y$ coordinate in
     /// the instance.
-    NegateChallengesPartial,
+    NegateChallengesCommitment,
     /// Negate a cached native commitment, which the verifier recomputes.
     NegateNativeCommitment(NativeCommitment),
     /// Negate a cached nested commitment, which the verifier recomputes.
@@ -619,7 +619,7 @@ impl<C: Cycle> core::fmt::Debug for Corruption<C> {
             Corruption::NegateBridgeCommitment(which) => {
                 write!(f, "NegateBridgeCommitment({which:?})")
             }
-            Corruption::NegateChallengesPartial => write!(f, "NegateChallengesPartial"),
+            Corruption::NegateChallengesCommitment => write!(f, "NegateChallengesCommitment"),
             Corruption::NegateNativeCommitment(which) => {
                 write!(f, "NegateNativeCommitment({which:?})")
             }
@@ -721,8 +721,8 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
                 Binding::MustReject
             }
 
-            Corruption::NegateChallengesPartial => {
-                let point = self.nested_challenges_partial_mut();
+            Corruption::NegateChallengesCommitment => {
+                let point = self.nested_challenges_commitment_mut();
                 let negated = -*point;
                 if negated == *point {
                     return Binding::Unbound;

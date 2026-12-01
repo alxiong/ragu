@@ -131,7 +131,7 @@ step's header and one accumulator per curve.
 On each **Challenge** line, $\mathcal{V}$ sends the indicated field elements,
 drawn uniformly from $\F_p$. In the compiled protocol, Ragu derives them from
 one [Poseidon transcript](construction/cycle.md#transcript) tagged
-`ragu-pcd-v1`. It absorbs the named bridge commitment, affine $x$ coordinate
+`ragu-pcd-v2`. It absorbs the named bridge commitment, affine $x$ coordinate
 then $y$, and squeezes the challenges in order. Replay rejects an identity
 point. Each raw squeeze must be below $2^{254}$ to supply its nested lift.
 Only the final squeeze is retried.
@@ -386,9 +386,8 @@ instance that the parent binds to `BridgeHash`.
    sign ($+1$ if both input headers have suffix $2$, $-1$ otherwise), and
    $\beta_q$. Each occupies an $\v{a}$ wire with its $\v{d}$ wire zero,
    and the stage's free coefficients are zero. The native `bind_challenges`
-   circuits compute `nested_challenges_partial` from the eight challenges and
-   the headers. A parent's `bind_beta` adds the $\beta_q$ term and checks the
-   stage commitment, as the
+   circuits compute the full stage commitment from the challenges and the
+   headers. The parent's `bind_beta` compares it to the walked point, as the
    [figure](construction/stage_contents.md#challenge-stage) of that chain
    shows. The
    [uncompressed root check](construction/decider.md#decider-checks)

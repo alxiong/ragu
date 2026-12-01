@@ -27,11 +27,11 @@ each curve and the claims of its frontier.
   parameters supply them for the first `pasta::STAGE_REACH` gates after the
   system gate. At aggregator rank they lie within the table.
 - In the interactive protocol the verifier supplies each **Challenge**.
-  Ragu uses Fiat–Shamir with the tag `ragu-ipa-v1`. It requires each
+  Ragu uses Fiat–Shamir with the tag `ragu-ipa-v2`. It requires each
   squeeze to be below $2^{254}$ and lifts its low 143 bits into
   the active curve's scalar field. The same bits scale points on that curve
   by [endoscaling](../construction/cycle.md#endoscalars). The separate
-  [Fuse transcript](../construction/protocol.md#rounds) uses `ragu-pcd-v1`.
+  [Fuse transcript](../construction/protocol.md#rounds) uses `ragu-pcd-v2`.
   Its first eight native challenges are the raw squeezes. Their nested
   counterparts and both curves' $\beta$ are lifts.
 - Two protocols meet in this chapter, and a subscript tells them apart. A
@@ -102,8 +102,8 @@ absorbs the instance fields and the encoded output header in this order.
 5. For an aggregator proof, the coordinates of the profile's nested online
    commitments.
 6. The nested commitments $[A_{F,q}],[B_{F,q}]$, the nested proof commitments
-   in rx order, the nested registry candidate's commitment, $P_{F,q}$,
-   `nested_challenges_partial` and the step's exported $\F_q$ commitments.
+   in rx order (including the challenge stage), the nested registry candidate's
+   commitment, $P_{F,q}$ and the step's exported $\F_q$ commitments.
 7. In one run, `bridge_alpha`, $c_{F,q},v_{F,q}$, the two children's nested
    $x,y$ pairs in left-to-right order, $A_{F,q}(u_{F,q}), B_{F,q}(u_{F,q})$,
    then the exported $\F_q$ openings, point then value.

@@ -56,7 +56,6 @@ of that trace.
 |---|---|
 | `circuit_id` | native registry index of the step's circuit |
 | challenges | $w, y, z, \mu, \mu', x, \alpha, u, \text{pre\_beta} \in \F_p$ |
-| `nested_challenges_partial` | a point of $\E_p$, defined with the [challenge stage](stage_contents.md#challenge-stage) |
 | `bridge_alpha` | an element of $\F_q$ whose square is the $\v{a}_0$ of the `BridgeAB` stage |
 
 The proof has no field for a header. Its output header is recomputed from the
@@ -126,7 +125,7 @@ commitment it names.
 | `bridge_eval_commitment` | 26, 27 | $R_q[\texttt{BridgeEval}]$ | `hashes_2` |
 | `pre_beta` | 28 | $\text{pre\_beta}$ | `hashes_2` |
 | `v` | 29 | $v$ | `compute_v` |
-| `nested_challenges_partial` | 30, 31 | see [challenge stage](stage_contents.md#challenge-stage) | `bind_challenges[3]` |
+| `nested_challenges_commitment` | 30, 31 | see [challenge stage](stage_contents.md#challenge-stage) | `bind_challenges[3]` |
 | `nested_p_commitment` | 32, 33 | $P_q$ | `bind_endoscalar` |
 | `nested_a_commitment` | 34, 35 | $[A_q]$ | `bind_endoscalar` |
 | `nested_b_commitment` | 36, 37 | $[B_q]$ | `bind_endoscalar` |

@@ -571,13 +571,13 @@ pub(crate) mod support {
             };
             let mut wires = wires_of(&child.unified.c)?;
             wires.extend(wires_of(&child.unified.pre_beta)?);
-            wires.extend(wires_of(&child.unified.nested_challenges_partial)?);
+            wires.extend(wires_of(&child.unified.nested_challenges_commitment)?);
             Ok(wires)
         })?;
         let reader = StageReader::new(&parent.native_preamble_rx);
         let expected: Vec<_> = [child.native_c(), child.pre_beta()]
             .into_iter()
-            .chain(coordinates(child.nested_challenges_partial()))
+            .chain(coordinates(child.nested_challenges_commitment()))
             .collect();
         assert_eq!(
             native_claims
@@ -1428,14 +1428,11 @@ mod commitments {
         staging::Stage,
     };
     use ragu_core::{
-        Cycle, FixedGenerators, Result,
+        Cycle, Result,
         pasta::{Fq, Pasta},
     };
     use ragu_testing::strategies;
-    use udon::{
-        curve::{Affine as _, Projective},
-        field::Field,
-    };
+    use udon::field::Field;
 
     use super::support::{self, C, R};
     use crate::{Pcd, Proof, header::Header, internal::nested, profile::ProfiledCycle};
@@ -1484,17 +1481,6 @@ mod commitments {
                 &changed.nested_challenges_rx,
                 C::nested_generators(app.params),
             );
-            // Keep the exported partial consistent with the edited commitment:
-            // it contains every term except beta's. Rejection must still hold
-            // after both commitment representations have been repaired.
-            if coefficient
-                != crate::internal::native::circuits::bind_beta::generator_index::<C, R>()
-            {
-                changed.nested_challenges_partial =
-                    (changed.nested_challenges_partial.to_projective()
-                        + C::nested_generators(app.params).g()[coefficient] * delta)
-                        .to_affine();
-            }
             assert!(
                 !verify(changed)?,
                 "accepted repaired challenge stage coefficient {coefficient}"
@@ -1514,10 +1500,7 @@ mod commitments {
         use udon::curve::Projective;
 
         use crate::internal::native::{
-            circuits::{
-                bind_beta,
-                bind_challenges::{NUM_BINDERS, NUM_BOUND},
-            },
+            circuits::bind_challenges::{NUM_BINDERS, NUM_BOUND},
             stages::eval::{BindingPartials, generator_index},
         };
 
@@ -1557,18 +1540,14 @@ mod commitments {
         }
         binding +=
             generators.g()[generator_index::<C, R>(nested::stages::challenges::SIGN_INDEX)] * sign;
-        let beta_term = generators.g()[bind_beta::generator_index::<C, R>()] * beta_lift[0];
+        let beta_term = generators.g()
+            [generator_index::<C, R>(nested::stages::challenges::BETA_INDEX)]
+            * beta_lift[0];
         assert_eq!(
             parent.nested_challenges_commitment(),
             (binding + beta_term).to_affine(),
             "challenge commitment is not the generator combination of the lifts"
         );
-        assert_eq!(
-            parent.nested_challenges_partial(),
-            binding.to_affine(),
-            "the exported binding is not the commitment without beta's term"
-        );
-
         // 3. The eval stage's partials are the running sums the binders check;
         //    the last binder's sum is the exported binding.
         let partials = BindingPartials::compute::<C, R, ReferenceBackend>(pasta, &challenges);
@@ -1582,16 +1561,10 @@ mod commitments {
             {
                 acc += generators.g()[generator_index::<C, R>(i)] * *lift;
             }
-            if k + 1 == NUM_BINDERS {
-                acc += generators.g()
-                    [generator_index::<C, R>(nested::stages::challenges::SIGN_INDEX)]
-                    * sign;
-                assert_eq!(partials.binding, acc.to_affine(), "binding");
-            } else {
+            if k + 1 < NUM_BINDERS {
                 assert_eq!(partials.partials[k], acc.to_affine(), "partial {k}");
             }
         }
-        assert_eq!(parent.nested_challenges_partial(), partials.binding);
 
         Ok(())
     }

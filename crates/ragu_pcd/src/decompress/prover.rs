@@ -1084,11 +1084,7 @@ impl<C: IpaCycle + ProfiledCycle<Profile = Standard>> Prepare<C> for Native {
         output_header: &[C::CircuitField],
     ) -> Values<Self::F, Self::P> {
         let mut points = instance.nested.clone();
-        points.extend([
-            instance.nested_registry_xy,
-            instance.nested_p,
-            instance.nested_challenges_partial,
-        ]);
+        points.extend([instance.nested_registry_xy, instance.nested_p]);
         let (l, r) = (instance.left, instance.right);
         let mut elements = alloc::vec![
             instance.circuit_id.omega_j(),

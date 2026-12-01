@@ -146,12 +146,6 @@ codec! {
     // commitment): the lifts of this step's native challenges, the
     // base-case sign and the lift of `pre_beta`.
     nested_challenges_rx => serialization::DefaultEncoding,
-    // The challenge stage's commitment without its beta term: the sum the
-    // `bind_challenges` circuits recompute from the transcript challenges,
-    // carried by the native unified instance so that a parent can complete
-    // it and hold it against the stage it walks.
-    nested_challenges_partial => serialization::Point,
-
     // Nested instance circuits (ScalarField, NestedCurve commitments): the
     // collapse circuit pins the nested unified instance to the stages and
     // verifies the nested fold; compute-v checks the nested batch evaluation.

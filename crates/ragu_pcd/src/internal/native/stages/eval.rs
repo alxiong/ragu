@@ -63,19 +63,13 @@ pub type PartialsLen = ConstLen<{ NUM_BINDERS - 1 }>;
 /// The running sums of the nested challenge binding: partial $k$ is the sum
 /// of the first $2(k+1)$ terms of the nested challenge stage's commitment,
 /// $\sum_{i < 2(k+1)} \mathrm{lift}(\mathrm{ch}_i) \cdot G_{\mathrm{idx}(i)}$.
-/// The binding is the sum of all challenge terms and the base-case sign's: the
-/// stage's commitment without its $\beta$ term, which the last binding
-/// circuit pins to the unified instance.
 #[derive(Clone)]
 pub struct BindingPartials<P> {
     pub partials: FixedVec<P, PartialsLen>,
-    pub binding: P,
 }
 
 impl<P: udon::curve::EndomorphismAffine> BindingPartials<P> {
-    /// Computes the partial sums and binding from the nested challenge
-    /// witness's lifts and base-case sign. The beta field is not used:
-    /// its term is added by the parent's binding circuit.
+    /// Computes the three prefix sums carried in the eval stage before PreBeta.
     pub fn compute<C: Cycle<NestedCurve = P, ScalarField = P::Scalar> + ProfiledCycle, R: Rank, B>(
         params: &C::Params,
         challenges: &nested::stages::challenges::Witness<C::ScalarField>,
@@ -87,28 +81,17 @@ impl<P: udon::curve::EndomorphismAffine> BindingPartials<P> {
 
         assert_eq!(challenges.lifts.len(), 2 * NUM_BINDERS);
         let generators = C::nested_generators(params);
-        // The stage's values the binders cover: the lifts, then the
-        // base-case sign.
-        let mut scalars: Vec<C::ScalarField> = challenges.lifts.to_vec();
-        scalars.push(challenges.base_case_sign);
-        let bases: Vec<P> = (0..scalars.len())
+        let bases: Vec<P> = (0..2 * (NUM_BINDERS - 1))
             .map(|i| generators.g()[generator_index::<C, R>(i)])
             .collect();
-        let projective = B::msm_batch(core::array::from_fn::<_, NUM_BINDERS, _>(|k| {
-            // The last sum includes the sign term.
-            let n = if k + 1 == NUM_BINDERS {
-                scalars.len()
-            } else {
-                2 * (k + 1)
-            };
-            (scalars[..n].iter(), bases[..n].iter())
+        let projective = B::msm_batch(core::array::from_fn::<_, { NUM_BINDERS - 1 }, _>(|k| {
+            let n = 2 * (k + 1);
+            (challenges.lifts[..n].iter(), bases[..n].iter())
         }));
-        let mut sums = [P::identity(); NUM_BINDERS];
+        let mut sums = [P::identity(); NUM_BINDERS - 1];
         P::batch_to_affine(&projective, &mut sums);
-        let (partials, binding) = sums.split_at(NUM_BINDERS - 1);
         Self {
-            partials: FixedVec::new(partials.to_vec()).expect("NUM_BINDERS - 1 partials"),
-            binding: binding[0],
+            partials: FixedVec::new(sums.to_vec()).expect("one sum per intermediate binder"),
         }
     }
 }

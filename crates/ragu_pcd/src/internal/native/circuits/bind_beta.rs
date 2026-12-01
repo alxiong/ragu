@@ -1,26 +1,8 @@
-//! Native circuit binding the children's walked nested commitments to their native
-//! unified instances: the transcript's bridge commitments, the challenge
-//! bindings completed with `pre_beta`, and the persistent polynomials.
+//! Native circuit binding each child's exported points to its walked commitments.
 //!
-//! ## Operations
-//!
-//! A proof's nested [`challenges`] stage holds the lifts of its challenges,
-//! the base-case sign and the lift of its `pre_beta`, committed with a zero
-//! alpha, so its commitment is a fixed combination of nested-curve generators.
-//! The proof's own `bind_challenges` circuits recompute every term but
-//! $\beta$'s from the transcript challenges and export that partial sum as
-//! the [`nested_challenges_partial`] slot of the unified instance;
-//! `pre_beta` is squeezed after the native `eval` stage is committed, so
-//! its term cannot be bound by the same step. The parent completes the
-//! binding: for each child it takes the exported partial and `pre_beta`
-//! from the child's unified instance in the [`preamble`], decomposes
-//! `pre_beta` into bits ([`EndoscalarChallenge`]), endoscales the beta
-//! lift's generator by them ([`Endoscalar::group_scale`]), adds the term
-//! to the partial, and enforces the result equal to the child's
-//! challenge-stage commitment as the parent walks it, which the
-//! [`points::BindingStage`] holds at the root of the native stage tree.
-//! This checks the walked commitment against the child's exported partial
-//! and transcript challenge.
+//! The child's binders compute its full challenge-stage commitment, including
+//! the sign and accepted beta lift. The parent loads the point from that
+//! child's unified instance and compares it with the same child's walked slot.
 //!
 //! The endoscaling steps fold the same stage point into $P_n$, and the
 //! nested batch opens the child's challenge stage polynomial against it, so
@@ -52,7 +34,6 @@
 //! slot and covers none.
 //!
 //! [`challenges`]: crate::internal::nested::stages::challenges
-//! [`nested_challenges_partial`]: unified::Output::nested_challenges_partial
 //! [`nested_p_commitment`]: unified::Output::nested_p_commitment
 //! [`points::BindingStage`]: super::super::stages::points::BindingStage
 //! [`preamble`]: super::super::stages::preamble
@@ -62,17 +43,15 @@ use core::marker::PhantomData;
 use ragu_circuits::{
     WithAux,
     polynomials::Rank,
-    staging::{MultiStage, MultiStageCircuit, StageBuilder, StageExt},
+    staging::{MultiStage, MultiStageCircuit, StageBuilder},
 };
 use ragu_core::{
-    Cycle, FixedGenerators, Result,
+    Cycle, Result,
     drivers::{Driver, DriverValue},
     gadgets::Bound,
     maybe::Maybe,
 };
-use ragu_primitives::{
-    Endoscalar, EndoscalarChallenge, GadgetExt, NonzeroBank, Point, allocator::Standard,
-};
+use ragu_primitives::{GadgetExt, allocator::Standard};
 
 use super::super::{
     stages::{points::BindingStage, preamble as native_preamble},
@@ -80,35 +59,21 @@ use super::super::{
 };
 use crate::{internal::nested, profile::ProfiledCycle};
 
-/// The nested-curve generator index the challenge stage commits the lift of
-/// `pre_beta` with.
-pub fn generator_index<C: ProfiledCycle, R: Rank>() -> usize {
-    <nested::stages::challenges::Stage<C::HostCurve, R, C::Profile> as StageExt<
-        C::ScalarField,
-        R,
-    >>::generator_index_for_a(nested::stages::challenges::BETA_INDEX)
-}
-
 /// Native circuit binding both children's transcript and persistent commitments.
 ///
 /// See the [module-level documentation] for details.
 ///
 /// [module-level documentation]: self
 pub struct Circuit<'params, C: Cycle, R, const HEADER_SIZE: usize> {
-    params: &'params C::Params,
-    _marker: PhantomData<R>,
+    _marker: PhantomData<(&'params C::Params, R)>,
 }
 
 impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>
     Circuit<'params, C, R, HEADER_SIZE>
 {
     /// Creates a new multi-stage circuit.
-    ///
-    /// `params` provides the nested-curve generators the challenge stage is
-    /// committed with.
-    pub fn new(params: &'params C::Params) -> MultiStage<C::CircuitField, R, Self> {
+    pub fn new(_: &'params C::Params) -> MultiStage<C::CircuitField, R, Self> {
         MultiStage::new(Circuit {
-            params,
             _marker: PhantomData,
         })
     }
@@ -121,8 +86,7 @@ pub struct Witness<'a, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> {
     /// The binding stage: the children's walked commitments that must
     /// match their unified instances.
     pub binding: &'a super::super::stages::points::BindingWitness<C::NestedCurve, C::Profile>,
-    /// Witness for the preamble stage (provides the children's `pre_beta`
-    /// and exported bindings).
+    /// Witness for the preamble stage containing both children's exported bindings.
     pub preamble_witness: &'a native_preamble::Witness<'a, C, R, HEADER_SIZE>,
 }
 
@@ -166,7 +130,6 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
         let allocator = &mut Standard::new();
         let unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 
-        let generator = C::nested_generators(self.params).g()[generator_index::<C, R>()];
         for (child, bound) in [
             (&preamble.left, &binding.left),
             (&preamble.right, &binding.right),
@@ -189,17 +152,9 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize> MultiStageCircuit<C::C
                 walked.enforce_equal(dr, absorbed)?;
             }
 
-            let pre_beta = EndoscalarChallenge::from_element(dr, child.unified.pre_beta.clone())?;
-            let bits = Endoscalar::extract(pre_beta);
-            let generator = Point::constant(dr, generator)?;
-            let beta_term = bits.group_scale(dr, &generator)?;
-            let expected = NonzeroBank::scope(dr, |dr, bank| {
-                child
-                    .unified
-                    .nested_challenges_partial
-                    .add_incomplete(dr, &beta_term, bank)
-            })?;
-            bound.challenges.enforce_equal(dr, &expected)?;
+            bound
+                .challenges
+                .enforce_equal(dr, &child.unified.nested_challenges_commitment)?;
 
             // The child's P_n as walked is the one its own bind_endoscalar
             // pinned to its instance.

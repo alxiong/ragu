@@ -135,8 +135,7 @@ curves, see the [detailed Fuse PIOP](../iop.md).
 ### Round 8 {#fuse-round-8}
 
 34. Lift the eight challenges so far. Compute the sign $\sigma$ from
-    $\text{hdr}_L$ and $\text{hdr}_R$. Compute the three partial sums and
-    `nested_challenges_partial` of the
+    $\text{hdr}_L$ and $\text{hdr}_R$. Compute the three prefix sums of the
     [challenge stage commitment](stage_contents.md#challenge-stage).
 35. Evaluate the $121$ native batched polynomials at $u$ and the $107$ nested
     ones at $u_q$.
@@ -146,7 +145,7 @@ curves, see the [detailed Fuse PIOP](../iop.md).
     evaluations; on a copy of the transcript, absorb $R_q[\texttt{BridgeEval}]$
     and squeeze $\text{pre\_beta}$.
 37. Set $r_q[\texttt{ChallengeStage}]$ to the stage of the eight lifts, $\sigma$
-    and $\beta_q$ with $\v{a}_0 = 0$.
+    and $\beta_q$ with $\v{a}_0 = 0$. Its commitment supplies the native unified point.
 
 ### Final Message {#fuse-final}
 

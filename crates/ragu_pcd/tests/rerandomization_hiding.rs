@@ -127,7 +127,6 @@ impl<'a> Parts<'a> {
             nested_registry_xy_poly,
             nested_p_poly,
             nested_challenges_rx,
-            nested_challenges_partial,
             nested_collapse_rx,
             nested_compute_v_rx,
             nested_endoscaling_step_commitments,
@@ -325,7 +324,6 @@ impl<'a> Parts<'a> {
         host.extend(native_endoscaling_step_commitments.iter().map(|c| c.0));
 
         let mut nested_points = Vec::from([
-            *nested_challenges_partial,
             nested_endoscalar_commitment.0,
             nested_points_commitment.0,
             nested_a_commitment.0,

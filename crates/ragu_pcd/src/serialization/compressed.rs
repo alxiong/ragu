@@ -132,7 +132,6 @@ codec!([C: ProfiledCycle] Instance<C> {
     nested => FixedSequence<Point, Nested<C::Profile>>,
     nested_registry_xy => Point,
     nested_p => Point,
-    nested_challenges_partial => Point,
     bridge_alpha => Scalar,
     c => Scalar,
     v => Scalar,

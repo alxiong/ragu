@@ -379,8 +379,8 @@ impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> ChildOutput<'dr, D
             y: self.nested.y.clone(),
             u: self.nested.u.clone(),
             exported: FixedVec::from_fn(|i| {
-                use unified::Commitment::*;
                 use native::RxComponent;
+                use unified::Commitment::*;
                 match unified::Export::ALL[i].commitment() {
                     Listed(RxComponent::Rx(index)) => self[index].clone(),
                     Listed(RxComponent::AbA) => self.stashed_ab_a.clone(),

@@ -6,7 +6,7 @@ tests.
 
 **Refinement.** Apply the Fiat-Shamir transformation. A
 [Poseidon sponge](../construction/cycle.md#transcript) over $\F_p$, initialized
-with the tag `ragu-pcd-v1`, absorbs one bridge commitment per
+with the tag `ragu-pcd-v2`, absorbs one bridge commitment per
 [round](../construction/protocol.md#rounds) and is squeezed for that round's
 challenges. Each bridge commitment is the nested commitment
 ([rung 11](rung_11.md)) of a stage holding the native commitments produced in
@@ -59,11 +59,10 @@ combination of generators weighted by its contents. The native
 `bind_challenges` circuits recompute that combination from the transcript's
 challenges, which ties the nested side's challenges to the hash.
 
-One challenge cannot be bound this way within the same fuse. The binding
-circuits keep their running sums in the `eval` stage, and `pre_beta` is squeezed
-only after that stage is committed. The fuse therefore exports the combination
-without its $\beta_q$ term, and the parent's `bind_beta` circuit adds the term
-and compares the result with the commitment the parent uses. The root has no
+The eval stage carries the running sums computed before `pre_beta`. After the
+accepted squeeze the child's last binder adds the sign and $\beta_q$ term,
+and the parent's `bind_beta` compares the complete point with the one it walks.
+The root has no
 parent, so the decider recomputes the root's whole challenge stage from the
 challenges and the root's circuit identifier, which determines the sign, and
 compares.

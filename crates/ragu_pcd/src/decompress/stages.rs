@@ -101,8 +101,8 @@ use crate::{
 };
 
 /// The nested commitments the instance lists, then the nested registry
-/// restriction's, $p$'s and the challenge stage's partial.
-pub(crate) const NESTED_POINTS: usize = 2 + nested::RxIndex::NUM + 3;
+/// restriction's and $p$'s.
+pub(crate) const NESTED_POINTS: usize = 2 + nested::RxIndex::NUM + 2;
 /// The circuit field's values the instance carries, in
 /// [`native_scalars`] order.
 pub(crate) const NATIVE_SCALARS: usize = 9;

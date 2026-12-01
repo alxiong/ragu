@@ -1,30 +1,9 @@
-//! Native circuits checking the nested challenge stage's partial commitment.
+//! Native circuits recomputing the full commitment to the nested challenge stage.
 //!
-//! ## Operations
-//!
-//! The nested side reads its challenges from the nested challenge stage,
-//! whose commitment, with a zero alpha, is the linear combination
-//! $C_s = \sum_i \mathrm{lift}(\mathrm{ch}_i) \cdot G_{\mathrm{idx}(i)}$ of
-//! the nested-curve generators (see [`challenges`]). These native circuits
-//! recompute that point: each takes two challenges from the
-//! unified instance, decomposes them into bits ([`EndoscalarChallenge`]) and
-//! endoscales the matching constant generators by those bits
-//! ([`Endoscalar::group_scale`]), which yields exactly the lifted scalar
-//! times the generator. The sum so far is checked against the running
-//! partial the [`eval`] stage witnessed; circuit $k$ continues from partial
-//! $k - 1$. The last circuit also adds the base-case sign's term, reading the
-//! base case off the [`preamble`] as the native circuits do, and provides
-//! the sum as the instance's [`nested_challenges_partial`] slot: the
-//! challenge stage's commitment without its $\beta$ term, which the nested
-//! side reads the base case from and which a parent's
-//! [`bind_beta`](super::bind_beta) completes with $\beta$'s term and holds
-//! against the stage as walked. $\beta$ is squeezed after the eval stage is
-//! committed, so its term cannot be bound here.
-//!
-//! These checks fix the claimed partial to the expected generator sum. A
-//! parent carries that point to the stage polynomial the nested claims
-//! consume, through its [`bind_beta`](super::bind_beta), its endoscaling walk
-//! and its nested batch (see [`challenges`]).
+//! Each circuit endoscales the generators for two challenges and checks its
+//! running sum. The last reads the sign from the child headers and adds the
+//! accepted `pre_beta` term. The native unified instance exposes the resulting
+//! point. The parent compares it to the stage commitment in its walk.
 //!
 //! ## Staging
 //!
@@ -35,9 +14,9 @@
 //! ## Instance
 //!
 //! Uses [`unified::Output`] via [`unified::InternalOutputKind`]. The circuits
-//! read challenges; the last covers [`nested_challenges_partial`].
+//! read challenges; the last covers [`nested_challenges_commitment`].
 //!
-//! [`nested_challenges_partial`]: unified::Output::nested_challenges_partial
+//! [`nested_challenges_commitment`]: unified::Output::nested_challenges_commitment
 //!
 //! [`challenges`]: crate::internal::nested::stages::challenges
 //! [`eval`]: super::super::stages::eval
@@ -231,7 +210,17 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, const K: usize>
             let negate = is_base_case.not(dr);
             let term = generator.conditional_negate(dr, &negate)?;
             let acc = NonzeroBank::scope(dr, |dr, bank| acc.add_incomplete(dr, &term, bank))?;
-            unified_output.nested_challenges_partial.provide(acc);
+            let pre_beta = unified_output.pre_beta.read(dr, allocator)?.into_inner();
+            let bits = Endoscalar::extract(EndoscalarChallenge::from_element(dr, pre_beta)?);
+            let base = generators.g()
+                [native_eval::generator_index::<C, R>(nested::stages::challenges::BETA_INDEX)];
+            let base = Point::constant(dr, base)?;
+            let beta_term = bits.group_scale(dr, &base)?;
+            let commitment =
+                NonzeroBank::scope(dr, |dr, bank| acc.add_incomplete(dr, &beta_term, bank))?;
+            unified_output
+                .nested_challenges_commitment
+                .provide(commitment);
         } else {
             acc.enforce_equal(dr, &eval.partials[K])?;
         }

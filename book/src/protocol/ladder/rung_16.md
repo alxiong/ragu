@@ -13,10 +13,10 @@ from polynomials, such as $c$, $v$ and each child's $x$ and $y$. The verifier
 works outside any circuit and is free to do group arithmetic.
 
 1. *Replay.* The verifier recomputes the fuse's challenges from the bridge
-   commitments, under the tag `ragu-pcd-v1`, and rejects if any of them is out
+   commitments, under the tag `ragu-pcd-v2`, and rejects if any of them is out
    of range for its lift. It recomputes the two stage commitments that the
    decider derived from other proof data and compares them with the instance.
-2. *Bind the statement.* A second transcript, under the tag `ragu-ipa-v1`,
+2. *Bind the statement.* A second transcript, under the tag `ragu-ipa-v2`,
    absorbs the complete instance and then the output header that the verifier
    was asked to accept. Every challenge of the compression is squeezed after
    that, beginning with $\tau_w$, $\tau_y$ and $\tau_z$ for each curve.

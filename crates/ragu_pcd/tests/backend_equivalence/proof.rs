@@ -590,7 +590,6 @@ fn check_compressed_proofs_match(
         nested: _,
         nested_registry_xy: _,
         nested_p: _,
-        nested_challenges_partial: _,
         bridge_alpha: _,
         c: _,
         v: _,
@@ -655,7 +654,6 @@ fn check_compressed_proofs_match(
         instance.nested,
         instance.nested_registry_xy,
         instance.nested_p,
-        instance.nested_challenges_partial,
         instance.bridge_alpha,
         instance.c,
         instance.v,
@@ -1436,7 +1434,6 @@ mod proof_equivalence {
                 nested_registry_xy_poly: _,
                 nested_p_poly: _,
                 nested_challenges_rx: _,
-                nested_challenges_partial: _,
                 nested_collapse_rx: _,
                 nested_compute_v_rx: _,
                 nested_endoscaling_step_commitments: _,
@@ -1649,7 +1646,6 @@ mod proof_equivalence {
             if self.nested_registry_xy_commitment != other.nested_registry_xy_commitment
                 || self.nested_p_commitment != other.nested_p_commitment
                 || self.nested_challenges_commitment != other.nested_challenges_commitment
-                || self.nested_challenges_partial != other.nested_challenges_partial
                 || self.nested_collapse_commitment != other.nested_collapse_commitment
                 || self.nested_compute_v_commitment != other.nested_compute_v_commitment
             {

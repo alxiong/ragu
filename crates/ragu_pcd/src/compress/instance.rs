@@ -100,7 +100,6 @@ pub(crate) struct Instance<C: Cycle> {
     pub nested: Vec<C::NestedCurve>,
     pub nested_registry_xy: C::NestedCurve,
     pub nested_p: C::NestedCurve,
-    pub nested_challenges_partial: C::NestedCurve,
     /// The source of the `ab` bridge stage's alpha.
     pub bridge_alpha: C::ScalarField,
 
@@ -238,7 +237,6 @@ impl<C: ProfiledCycle> Instance<C> {
                 .collect(),
             nested_registry_xy: proof.nested_registry_xy_commitment(),
             nested_p: proof.nested_p_commitment(),
-            nested_challenges_partial: proof.nested_challenges_partial(),
             bridge_alpha: proof.bridge_alpha,
             c: proof.native_c(),
             v: proof.v(),
@@ -321,11 +319,11 @@ impl<C: ProfiledCycle> Instance<C> {
             }
         }
         let mut nested = transcript.nested();
-        for &point in self.nested.iter().chain([
-            &self.nested_registry_xy,
-            &self.nested_p,
-            &self.nested_challenges_partial,
-        ]) {
+        for &point in self
+            .nested
+            .iter()
+            .chain([&self.nested_registry_xy, &self.nested_p])
+        {
             nested.write_point(point)?;
         }
         let (l, r) = (self.nested_left, self.nested_right);
@@ -439,7 +437,7 @@ impl<C: ProfiledCycle> Instance<C> {
             bridge_eval_commitment: self.bridge(BridgeEval),
             pre_beta: *challenges.pre_beta,
             v: self.v,
-            nested_challenges_partial: self.nested_challenges_partial,
+            nested_challenges_commitment: self.bridge(ChallengeStage),
             nested_p_commitment: self.nested_p,
             nested_a_commitment: self.nested_commitment(nested::RxComponent::AbA),
             nested_b_commitment: self.nested_commitment(nested::RxComponent::AbB),

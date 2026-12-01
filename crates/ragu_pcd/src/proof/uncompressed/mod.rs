@@ -251,12 +251,6 @@ pub struct Proof<C: Cycle, R: Rank> {
     // commitment): the lifts of this step's native challenges, the
     // base-case sign and the lift of `pre_beta`.
     pub(crate) nested_challenges_rx: sparse::Polynomial<C::ScalarField, R>,
-    // The challenge stage's commitment without its beta term: the sum the
-    // `bind_challenges` circuits recompute from the transcript challenges,
-    // carried by the native unified instance so that a parent can complete
-    // it and hold it against the stage it walks.
-    pub(crate) nested_challenges_partial: C::NestedCurve,
-
     // Nested instance circuits (ScalarField, NestedCurve commitments): the
     // collapse circuit pins the nested unified instance to the stages and
     // verifies the nested fold; compute-v checks the nested batch evaluation.
@@ -597,12 +591,6 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
 
     pub(crate) fn nested_challenges_commitment(&self) -> C::NestedCurve {
         self.nested_challenges_commitment.0
-    }
-
-    /// The nested challenge stage's commitment without its $\beta$ term, as
-    /// the native unified instance carries it.
-    pub(crate) fn nested_challenges_partial(&self) -> C::NestedCurve {
-        self.nested_challenges_partial
     }
 
     pub(crate) fn nested_collapse_commitment(&self) -> C::NestedCurve {

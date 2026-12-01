@@ -115,8 +115,9 @@ impl Export {
     ];
 
     pub(crate) fn commitment(self) -> Commitment {
-        use crate::internal::native::{RxComponent::*, RxIndex::*};
         use Commitment::Listed;
+
+        use crate::internal::native::{RxComponent::*, RxIndex::*};
         match self {
             Self::Preamble => Listed(Rx(Preamble)),
             Self::InnerError => Listed(Rx(InnerError)),

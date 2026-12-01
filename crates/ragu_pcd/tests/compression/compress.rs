@@ -405,7 +405,12 @@ fn rejects_tampered_messages() {
         p.instance.nested_p = p.instance.nested_registry_xy
     });
     tamper("challenge stage commitment", &|p| {
-        p.instance.nested_challenges_partial = -p.instance.nested_challenges_partial
+        let slot = crate::compress::revdot::nested_position::<crate::profile::Standard>(
+            crate::internal::nested::RxComponent::Rx(
+                crate::internal::nested::RxIndex::ChallengeStage,
+            ),
+        );
+        p.instance.nested[slot] = -p.instance.nested[slot]
     });
     tamper("bridge commitment", &|p| {
         let bridge = nested_position::<crate::profile::Standard>(nested::RxComponent::Rx(

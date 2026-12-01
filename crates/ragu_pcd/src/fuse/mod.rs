@@ -539,7 +539,6 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &randomizers,
             &builder,
         )?;
-        builder.set_nested_challenges_partial(eval_witness.partials.binding);
 
         // Rejection-sample the eval-stage alphas until the squeezed `pre_beta`
         // lands in range as an endoscalar challenge. Unlike the single-shot

@@ -180,24 +180,22 @@ $\chi_{2k+1}$ of $(w, y, z, \mu, \mu', x, \alpha, u)$, with the notation of the
    where $\text{partial}_{-1}$ is absent.
 3. For $k = 3$:
 
-   $$\text{partial}_2 + \text{term}_6 + \text{term}_7 + \sigma \cdot \Gamma_8 = \texttt{nested\_challenges\_partial},$$
+   $$\text{partial}_2 + \text{term}_6 + \text{term}_7 + \sigma \cdot \Gamma_8 + \beta_q \cdot \Gamma_9 = \texttt{nested\_challenges\_commitment},$$
 
    with $\sigma = +1$ if $\text{base}$ holds and $\sigma = -1$ otherwise.
 
 ### `bind_beta` {#bind-beta}
 
 The circuit ties each child's points in `points::BindingStage` to that child's
-unified instance, and completes the child's challenge stage commitment. Public
+unified instance, including its full challenge stage commitment. Public
 output: $k_{\text{uni}}$. The circuit constrains no slot of its own instance.
 For each child $i$, with $\mathcal{B}^{(i)}$ the child's block of
 `points::BindingStage`:
 
 1. the nine points `bridges` of $\mathcal{B}^{(i)}$ equal the nine bridge
    commitments of $U^{(i)}$, in order;
-2. $\text{pre\_beta}^{(i)}$ is decomposed, and
-
-   $$\mathcal{B}^{(i)}.\texttt{challenges} = U^{(i)}.\texttt{nested\_challenges\_partial} + \beta_q^{(i)} \cdot \Gamma_9;$$
-
+2. the walked challenge point equals the child's full commitment,
+   $\mathcal{B}^{(i)}.\texttt{challenges} = U^{(i)}.\texttt{nested\_challenges\_commitment}$;
 3. the points `p`, `a`, `b` and `registry_xy` of $\mathcal{B}^{(i)}$ equal the
    slots `nested_p_commitment`, `nested_a_commitment`, `nested_b_commitment` and
    `nested_registry_xy_commitment` of $U^{(i)}$.

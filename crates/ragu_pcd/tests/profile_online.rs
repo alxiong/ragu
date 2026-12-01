@@ -679,7 +679,7 @@ fn native_online_targets_share_sums_and_actual_foreign_points() -> Result<()> {
         bridge_eval_commitment: EpAffine::generator(),
         pre_beta: Fp::from(20),
         v: Fp::from(21),
-        nested_challenges_partial: EpAffine::generator(),
+        nested_challenges_commitment: EpAffine::generator(),
         nested_p_commitment: EpAffine::generator(),
         nested_a_commitment: EpAffine::generator(),
         nested_b_commitment: EpAffine::generator(),

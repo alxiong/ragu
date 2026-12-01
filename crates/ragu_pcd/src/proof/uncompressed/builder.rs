@@ -349,9 +349,8 @@ pub(crate) struct ProofBuilder<'params, C: ProfiledCycle, R: Rank, B: Backend> {
     nested_registry_xy_poly: Option<sparse::Polynomial<C::ScalarField, R>>,
     nested_p_poly: Option<sparse::Polynomial<C::ScalarField, R>>,
 
-    // Nested challenge stage, and its commitment without the beta term
+    // Nested challenge stage
     nested_challenges_rx: Option<sparse::Polynomial<C::ScalarField, R>>,
-    nested_challenges_partial: Option<C::NestedCurve>,
 
     // Nested instance circuits
     nested_collapse_rx: Option<sparse::Polynomial<C::ScalarField, R>>,
@@ -667,7 +666,6 @@ impl<'params, C: ProfiledCycle, R: Rank, B: Backend> ProofBuilder<'params, C, R,
             nested_registry_xy_poly: None,
             nested_p_poly: None,
             nested_challenges_rx: None,
-            nested_challenges_partial: None,
             nested_collapse_rx: None,
             nested_compute_v_rx: None,
             nested_endoscaling_step_commitments: OnceCell::new(),
@@ -1325,16 +1323,6 @@ impl<'params, C: ProfiledCycle, R: Rank, B: Backend> ProofBuilder<'params, C, R,
         nested_challenges_rx
     );
     setter!(
-        set_nested_challenges_partial,
-        nested_challenges_partial,
-        C::NestedCurve
-    );
-    getter!(
-        nested_challenges_partial,
-        nested_challenges_partial,
-        C::NestedCurve
-    );
-    setter!(
         set_nested_collapse_rx,
         nested_collapse_rx,
         sparse::Polynomial<C::ScalarField, R>
@@ -1599,7 +1587,6 @@ impl<'params, C: ProfiledCycle, R: Rank, B: Backend> ProofBuilder<'params, C, R,
             nested_registry_xy_poly: take!(nested_registry_xy_poly),
             nested_p_poly: take!(nested_p_poly),
             nested_challenges_rx: take!(nested_challenges_rx),
-            nested_challenges_partial: take!(nested_challenges_partial),
             nested_collapse_rx: take!(nested_collapse_rx),
             nested_compute_v_rx: take!(nested_compute_v_rx),
 

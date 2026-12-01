@@ -129,9 +129,9 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
         }
     }
 
-    /// The nested challenge stage's exported partial binding, mutably.
-    pub(crate) fn nested_challenges_partial_mut(&mut self) -> &mut C::NestedCurve {
-        &mut self.nested_challenges_partial
+    /// The nested challenge stage's exported full commitment, mutably.
+    pub(crate) fn nested_challenges_commitment_mut(&mut self) -> &mut C::NestedCurve {
+        &mut self.nested_challenges_commitment.0
     }
 
     /// The proof's `index`-th online polynomial, mutably, or `None` past

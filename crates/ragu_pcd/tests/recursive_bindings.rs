@@ -111,8 +111,7 @@ mod challenge_binding {
         ))
     }
 
-    /// Repair the stage, its cache, every running binder partial, the exported
-    /// partial, and the eval bridge's copy of the changed native eval commitment.
+    /// Repair the stage, its cache, every running binder partial and the eval bridge's copy of the changed native eval commitment.
     /// The native transcript challenges deliberately remain the original ones.
     fn install_lifts(
         app: &support::App,
@@ -125,7 +124,6 @@ mod challenge_binding {
         proof.nested_challenges_rx =
             challenges::Stage::<EqAffine, R, crate::profile::Standard>::rx(Fq::ZERO, changed)?;
         proof.nested_challenges_commitment.0 = nested_commit(app, &proof.nested_challenges_rx);
-        proof.nested_challenges_partial = partials.binding;
         let wires =
             stage_wire_indices::<_, R, native::stages::eval::Stage<C, R, HEADER_SIZE>>(|stage| {
                 wires_of(&stage.partials)
@@ -148,21 +146,6 @@ mod challenge_binding {
             &support::coordinates(proof.native_eval_commitment.0),
         );
         proof.bridge_eval_commitment = nested_commit(app, &proof.bridge_eval_rx);
-        assert_complete_binding(app, proof)?;
-        Ok(())
-    }
-
-    /// This is precisely the equality the parent completes with pre_beta.
-    fn assert_complete_binding(app: &support::App, proof: &Proof<C, R>) -> Result<()> {
-        let beta_generator = C::nested_generators(app.params).g()
-            [native::circuits::bind_beta::generator_index::<C, R>()];
-        assert_eq!(
-            (proof.nested_challenges_partial.to_projective()
-                + beta_generator * nested::challenge::<C>(proof.pre_beta())?)
-            .to_affine(),
-            proof.nested_challenges_commitment(),
-            "the repaired parent beta-binding relation must hold"
-        );
         Ok(())
     }
 
@@ -245,7 +228,6 @@ mod challenge_binding {
         app: &support::App,
         inputs: &support::Inputs,
         bit: u32,
-        delta: Fq,
         reblind_first: bool,
     ) -> Result<()> {
         let (honest, _, _) = support::fused(app, inputs)?;
@@ -261,15 +243,17 @@ mod challenge_binding {
             reblind_first,
             "honest",
         )?;
-        let beta_generator = C::nested_generators(app.params).g()
-            [native::circuits::bind_beta::generator_index::<C, R>()];
         let mut mutations = Vec::new();
-        for case in ["partial", "pre_beta", "pre_beta_with_compensating_partial"] {
+        for case in ["partial", "pre_beta", "pre_beta_with_updated_stage"] {
             let (mut proof, data) = honest.clone().into_parts();
             if case == "partial" {
-                proof.nested_challenges_partial = (proof.nested_challenges_partial.to_projective()
-                    + Ep::generator() * delta)
-                    .to_affine();
+                let beta = nested::challenge::<C>(proof.pre_beta())?;
+                let generator =
+                    native::stages::eval::generator_index::<C, R>(challenges::BETA_INDEX);
+                proof.nested_challenges_commitment.0 =
+                    (proof.nested_challenges_commitment().to_projective()
+                        - C::nested_generators(app.params).g()[generator] * beta)
+                        .to_affine();
             } else {
                 let old_beta = nested::challenge::<C>(proof.pre_beta())?;
                 let old_bits = extract_endoscalar(proof.pre_beta())?;
@@ -288,28 +272,12 @@ mod challenge_binding {
                 );
                 let new_beta = nested::challenge::<C>(proof.pre_beta())?;
                 assert_ne!(new_beta, old_beta);
-                if case == "pre_beta_with_compensating_partial" {
-                    proof.nested_challenges_partial =
-                        (proof.nested_challenges_partial.to_projective()
-                            + beta_generator * (old_beta - new_beta))
-                            .to_affine();
-                    // The entire parent binding still agrees, even though the
-                    // partial and pre_beta each differ from the child's trace.
-                    assert_complete_binding(app, &proof)?;
+                if case == "pre_beta_with_updated_stage" {
+                    let mut changed = witness(&honest.clone().into_parts().0)?;
+                    changed.beta = new_beta;
+                    install_lifts(app, &mut proof, &changed)?;
                 }
             }
-            // The challenge polynomial and every polynomial commitment remain
-            // untouched. This is not a stale commitment-cache rejection.
-            assert_eq!(
-                proof.nested_challenges_commitment(),
-                honest.proof().nested_challenges_commitment()
-            );
-            assert!(
-                proof
-                    .nested_challenges_rx
-                    .iter_coeffs()
-                    .eq(honest.proof().nested_challenges_rx.iter_coeffs())
-            );
             mutations.push((case, proof.carry::<Value>(data)));
         }
         support::for_each_case(app, mutations, |app, (case, proof)| {
@@ -340,10 +308,9 @@ mod challenge_binding {
         fn partial_and_pre_beta_substitutions_reject_through_two_generations(
             inputs in support::inputs(),
             bit in 0u32..ENDOSCALAR_BITS as u32,
-            delta in strategies::nonzero_prime_field_element::<Fq>(),
             reblind_first in any::<bool>(),
         ) {
-            support::with_app(|app| check_partials(app, &inputs, bit, delta, reblind_first)).unwrap();
+            support::with_app(|app| check_partials(app, &inputs, bit, reblind_first)).unwrap();
         }
     }
 }
@@ -426,7 +393,7 @@ fn native_instance(proof: &Proof<C, R>) -> native::unified::Instance<C> {
         bridge_eval_commitment: proof.bridge_eval_commitment(),
         pre_beta: proof.pre_beta(),
         v: proof.v(),
-        nested_challenges_partial: proof.nested_challenges_partial(),
+        nested_challenges_commitment: proof.nested_challenges_commitment(),
         nested_p_commitment: proof.nested_p_commitment(),
         nested_a_commitment: proof.nested_a_commitment(),
         nested_b_commitment: proof.nested_b_commitment(),

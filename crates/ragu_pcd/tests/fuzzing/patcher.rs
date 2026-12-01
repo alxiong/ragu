@@ -661,7 +661,6 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             &randomizers,
             &builder,
         )?;
-        builder.set_nested_challenges_partial(eval_witness.partials.binding);
 
         // Mirrors `fuse`: `pre_beta` is ground rather than squeezed once, so
         // each attempt redraws the eval stages' alphas and re-derives it from a
@@ -771,7 +770,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
                     bridge_eval_commitment: builder.bridge_eval_commitment(),
                     pre_beta: builder.pre_beta(),
                     v: builder.v(),
-                    nested_challenges_partial: builder.nested_challenges_partial(),
+                    nested_challenges_commitment: builder.nested_challenges_commitment(),
                     nested_p_commitment: builder.nested_p_commitment(),
                     nested_a_commitment: builder.nested_a_commitment(),
                     nested_b_commitment: builder.nested_b_commitment(),

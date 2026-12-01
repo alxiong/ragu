@@ -75,14 +75,14 @@ impl PayloadKind {
         }
     }
 }
-const PROOF_SCHEMA_VERSION: u16 = 4;
-const COMPRESSED_SCHEMA_VERSION: u16 = 4;
+const PROOF_SCHEMA_VERSION: u16 = 5;
+const COMPRESSED_SCHEMA_VERSION: u16 = 5;
 // Matches the verification semantics identified by RAGU_TAG and IPA_TAG.
 // Held at 1 until the first release: nothing is deployed, so a change to
 // the semantics before then, such as the lifted challenges and the run
 // commitments compression now uses, does not bump it, and proofs from
 // before the change fail verification rather than decoding.
-const PROTOCOL_VERSION: u16 = 1;
+const PROTOCOL_VERSION: u16 = 2;
 pub(crate) const ENVELOPE_SIZE: usize = 28;
 
 impl<C: ProfiledCycle, R: Rank> Proof<C, R> {
@@ -341,20 +341,12 @@ mod tests {
         );
     }
 
-    // Schema v4 is the standard profile's shape under `ragu-pcd-v1`, with
-    // the online polynomials (see `internal::native::online`) in the batch,
-    // each step folding its own application claim, each step's randomizers
-    // (see `fuse::randomizer`) in its fold and its batch, and the wallet
-    // rank's walks of eight endoscalings a step. A change to either moves
-    // the layout or the verifier semantics. Nothing serialized is published
-    // yet, so until a first release such a change re-pins this shape under
-    // the same schema: older bytes then fail to decode on their length or
-    // rank, not on their version. After a release it needs a new schema or
-    // protocol version, not a silent re-pin.
+    // Version five sources the full unified challenge point from the listed
+    // stage commitment and omits the redundant partial in both payloads.
     #[test]
-    fn schema_v4_pins_protocol_and_shape() {
-        assert_eq!(crate::RAGU_TAG, b"ragu-pcd-v1");
-        assert_eq!(crate::ipa::IPA_TAG, b"ragu-ipa-v1");
+    fn schema_v5_pins_protocol_and_shape() {
+        assert_eq!(crate::RAGU_TAG, b"ragu-pcd-v2");
+        assert_eq!(crate::ipa::IPA_TAG, b"ragu-ipa-v2");
         assert_eq!(ragu_primitives::ENDOSCALAR_BITS, 143);
         assert_eq!(
             Shape::of::<Standard>(),
@@ -374,12 +366,12 @@ mod tests {
     #[test]
     fn encoded_length_is_a_function_of_profile_and_rank() {
         // Every polynomial of the shape, with `2^rank` coefficients each; a
-        // commitment per polynomial plus the nested challenges partial; the
+        // commitment per polynomial; the
         // bridge alpha and nine challenges; one circuit index. The envelope
         // adds 28 bytes.
         fn payload<R: Rank>() -> usize {
             let polynomials = Shape::of::<Standard>().polynomials();
-            polynomials * R::num_coeffs() * 32 + (polynomials + 1) * 32 + 10 * 32 + 4
+            polynomials * R::num_coeffs() * 32 + polynomials * 32 + 10 * 32 + 4
         }
         assert_eq!(
             <Proof<Pasta, WalletRank> as Decode>::encoded_len(Dimensions::of::<WalletRank>()),
@@ -393,11 +385,11 @@ mod tests {
             Proof::<Pasta, WalletRank>::encoded_len(),
             28 + payload::<WalletRank>()
         );
-        // 66 instance points; 17 instance scalars; per side 6+2R points,
+        // 65 instance points; 17 instance scalars; per side 6+2R points,
         // 21 scalars; plus the circuit index and common envelope.
         assert_eq!(
             CompressedProof::<Pasta>::encoded_len::<WalletRank>(),
-            28 + 4 + (66 + 17 + 2 * (6 + 2 * 14 + 21)) * 32
+            28 + 4 + (65 + 17 + 2 * (6 + 2 * 14 + 21)) * 32
         );
     }
 
@@ -414,6 +406,16 @@ mod tests {
             let mut bytes = Vec::with_capacity(length);
             write_envelope(kind, dims, &mut bytes);
             bytes.resize(length, 0);
+            let mut old = bytes.clone();
+            old[12..14].copy_from_slice(&4u16.to_le_bytes());
+            assert!(matches!(
+                open(&old, kind, Some(TestRank::RANK)),
+                Err(Error::Invalid {
+                    offset: 12,
+                    reason: "unsupported proof schema version",
+                    ..
+                })
+            ));
             // Old layouts and future versions cannot be reinterpreted, even
             // when their input has the receiving type's expected length.
             for version in [1u16, 2, 4] {

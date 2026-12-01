@@ -392,12 +392,11 @@ $$R_q[\texttt{ChallengeStage}] = \sum_{\iota=0}^{7} \chi_{\iota,q} \cdot \Gamma_
 The point is assembled in pieces. Each of the four `bind_challenges` circuits
 adds two terms, and the running sums pass from one circuit to the next through
 the `eval` stage. That stage is committed before $\text{pre\_beta}$ is drawn,
-and the fuse's own circuits leave out the term of $\beta_q$, which a parent's
-`bind_beta` adds.
+and the last binder completes the point after the accepted squeeze.
 
 $$\text{partial}_k = \sum_{\iota=0}^{2k+1} \chi_{\iota,q} \cdot \Gamma_\iota \quad (k = 0, 1, 2),$$
 
-$$\texttt{nested\_challenges\_partial} = \sum_{\iota=0}^{7} \chi_{\iota,q} \cdot \Gamma_\iota + \sigma \cdot \Gamma_8.$$
+$$\texttt{nested\_challenges\_commitment} = \sum_{\iota=0}^{7} \chi_{\iota,q} \cdot \Gamma_\iota + \sigma \cdot \Gamma_8 + \beta_q \cdot \Gamma_9.$$
 
 The three partial sums are in the `eval` stage. The last sum is a slot of the
 native unified instance.
@@ -409,18 +408,18 @@ no challenge is left to depend on it.
 ```mermaid
 flowchart TB
     accTitle: Binding of the challenge stage across generations
-    accDescr: This fuse's bind_challenges circuits recompute three partial sums held in its eval stage and export nested_challenges_partial, which has the eight lifts and the sign and no term for beta. The parent holds this fuse's unified instance in its preamble stage. The parent's bind_beta adds the term for this fuse's beta and equates the sum with a point of its points binding stage. The parent's native walk folds that point into its nested batched commitment, the parent's nested batch opens this fuse's challenge stage polynomial against it, and the opened value enters this fuse's Collapse and ComputeV claims in the parent's fold. At the root, the decider or the compressed verifier rebuilds the challenge stage polynomial instead.
+    accDescr: This fuse's bind_challenges circuits recompute three partial sums held in its eval stage and export the full challenge stage commitment after the final squeeze. The parent holds this fuse's unified instance in its preamble stage. The parent's bind_beta equates that commitment with a point of its points binding stage. The parent's native walk folds that point into its nested batched commitment, the parent's nested batch opens this fuse's challenge stage polynomial against it, and the opened value enters this fuse's Collapse and ComputeV claims in the parent's fold. At the root, the decider or the compressed verifier rebuilds the challenge stage polynomial instead.
     subgraph F["This fuse"]
         CH["challenges w, y, z, mu,<br/>mu', x, alpha, u<br/>in the unified instance"]
         EV["eval stage<br/>partial sums after<br/>2, 4 and 6 lifts"]
-        BC["bind_challenges, four circuits<br/>recompute the sums,<br/>add the sign"]
-        NP["nested_challenges_partial<br/>8 lifts and the sign,<br/>no term for beta"]
+        BC["bind_challenges, four circuits<br/>recompute the sums,<br/>add the sign and beta"]
+        NP["nested_challenges_commitment<br/>8 lifts, sign and beta"]
         CS["ChallengeStage<br/>8 lifts, the sign and<br/>the lift of pre_beta"]
         NC["Collapse and ComputeV<br/>read their challenges<br/>from ChallengeStage"]
     end
     subgraph P["Parent fuse"]
         PR["preamble stage<br/>holds this fuse's<br/>unified instance"]
-        BB["bind_beta<br/>adds this fuse's beta term,<br/>equates the sum with a point<br/>of points::BindingStage"]
+        BB["bind_beta<br/>equates the full commitment<br/>with a point<br/>of points::BindingStage"]
         WK["native walk<br/>folds that point into<br/>the parent's P_q"]
         NB["nested batch<br/>opens ChallengeStage's<br/>polynomial against P_q"]
         FD["fold<br/>the opened value enters<br/>this fuse's Collapse and<br/>ComputeV claims"]
@@ -443,22 +442,13 @@ flowchart TB
     style CS stroke-dasharray: 6 4
 ```
 
-No circuit of a fuse uses that fuse's own $\beta_q$ to bind the stage. The
-term of $\beta_q$ is added one level up, from the $\text{pre\_beta}$ that the
-parent reads in this fuse's unified instance.
-
-The stage's contents are bound by the following chain.
-
-1. This fuse's four `bind_challenges` circuits recompute
-   `nested_challenges_partial` from the challenges in the native unified
-   instance, endoscaling each constant generator by the challenge's bits. The
-   last of them takes the sign $\sigma$ from the headers.
-2. The parent holds this fuse's native unified instance in its `preamble` stage,
-   bound by the targets of this fuse's native claims.
-3. The parent's `bind_beta` adds
-   $\text{lift}_q(\text{endo}(\text{pre\_beta}^{(i)})) \cdot \Gamma_9$ to the
-   partial and equates the sum with the point `challenges` of its
-   `points::BindingStage`.
+1. The child binders recompute the three prefix sums in the eval stage. The
+   final binder takes the sign from the headers, adds the accepted beta term,
+   and exposes the full point in the native unified instance.
+2. The parent holds that instance in its preamble. Its child claim targets
+   authenticate the public fields.
+3. The parent's `bind_beta` equates the child's full point to the
+   corresponding `challenges` point of its `points::BindingStage`.
 4. The parent's native walk folds that same point into its $P_q$.
 5. The parent's nested batch opens $r_q^{(i)}[\texttt{ChallengeStage}]$ against
    $P_q$.

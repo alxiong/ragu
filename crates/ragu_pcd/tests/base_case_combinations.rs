@@ -13,7 +13,7 @@ use ragu_circuits::{
     },
 };
 use ragu_core::{
-    Coeff, Cycle, FixedGenerators, Result,
+    Coeff, Cycle, Result,
     drivers::{Driver, DriverTypes, DriverValue, LinearExpression},
     gadgets::Bound,
     maybe::Empty,
@@ -23,10 +23,7 @@ use ragu_core::{
 use ragu_primitives::{GadgetExt, allocator::Standard, io::Write};
 use ragu_testing::strategies;
 use rand::{Rng, SeedableRng, rngs::StdRng};
-use udon::{
-    curve::{Affine as _, Projective},
-    field::Field,
-};
+use udon::field::Field;
 
 use super::recursive_propagation_tests::support::{
     self, C, HEADER_SIZE, Merge, R, Seed, UnitLeft, UnitRight, Value,
@@ -85,7 +82,7 @@ impl Step<C> for UnitStep {
     }
 }
 
-/// Flip the sign and repair its stage commitment and exported partial. The
+/// Flip the sign and repair its stage commitment and canonical unified point. The
 /// native binder must still derive the original sign from the input headers.
 fn flipped_sign(
     app: &support::App,
@@ -103,10 +100,6 @@ fn flipped_sign(
         &changed.nested_challenges_rx,
         C::nested_generators(app.params),
     );
-    let delta = -sign - sign;
-    let generator = C::nested_generators(app.params).g()[wire_degree::<R>(sign_wire)];
-    changed.nested_challenges_partial =
-        (changed.nested_challenges_partial.to_projective() + generator * delta).to_affine();
     changed
 }
 

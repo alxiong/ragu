@@ -178,7 +178,7 @@ fn vocabulary() -> Vec<Corruption<C>> {
     for which in BridgeCommitment::ALL {
         out.push(Corruption::NegateBridgeCommitment(which));
     }
-    out.push(Corruption::NegateChallengesPartial);
+    out.push(Corruption::NegateChallengesCommitment);
 
     for which in NativeCommitment::ALL {
         out.push(Corruption::NegateNativeCommitment(which));
@@ -267,7 +267,7 @@ impl CorruptionGroup {
         match corruption {
             Corruption::CircuitId(_) | Corruption::Challenge(..) => Self::CircuitIdAndChallenges,
             Corruption::NegateBridgeCommitment(_)
-            | Corruption::NegateChallengesPartial
+            | Corruption::NegateChallengesCommitment
             | Corruption::NegateNativeCommitment(_)
             | Corruption::NegateNestedCommitment(_)
             | Corruption::NegateOnlineCommitment(_)
@@ -796,7 +796,7 @@ fn clone_corruption(corruption: &Corruption<C>) -> Corruption<C> {
         Corruption::CircuitId(id) => Corruption::CircuitId(id),
         Corruption::Challenge(which, value) => Corruption::Challenge(which, value),
         Corruption::NegateBridgeCommitment(which) => Corruption::NegateBridgeCommitment(which),
-        Corruption::NegateChallengesPartial => Corruption::NegateChallengesPartial,
+        Corruption::NegateChallengesCommitment => Corruption::NegateChallengesCommitment,
         Corruption::NegateNativeCommitment(which) => Corruption::NegateNativeCommitment(which),
         Corruption::NegateNestedCommitment(which) => Corruption::NegateNestedCommitment(which),
         Corruption::RescaleNativeAccumulator(scale) => Corruption::RescaleNativeAccumulator(scale),

@@ -182,7 +182,6 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             self.params,
             &nested_challenges,
         );
-        builder.set_nested_challenges_partial(binding.binding);
         builder.set_native_eval_rx(
             native::stages::eval::Stage::<C, R, HEADER_SIZE>::rx(
                 C::CircuitField::ONE,

@@ -66,7 +66,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         for (lift, challenge) in lifts.iter_mut().zip(bound_challenges.in_order()) {
             *lift = nested::challenge::<C>(challenge)?;
         }
-        // The binding partials use only the eight lifts and the sign. Beta
+        // The eval stage carries prefix sums after two, four and six lifts. Beta
         // is filled after `pre_beta` is squeezed, before this witness is committed.
         let nested_challenges = nested::stages::challenges::Witness::new(
             lifts,

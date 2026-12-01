@@ -540,8 +540,8 @@ where
             (bridge(BridgeF), &unified.bridge_f_commitment),
             (bridge(BridgeEval), &unified.bridge_eval_commitment),
             (
-                run.commitment(listed + 2),
-                &unified.nested_challenges_partial,
+                bridge(ChallengeStage),
+                &unified.nested_challenges_commitment,
             ),
             (run.commitment(listed + 1), &unified.nested_p_commitment),
             (

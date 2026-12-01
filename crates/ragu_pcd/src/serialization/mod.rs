@@ -30,7 +30,7 @@
 //! | 8 | 2 | Envelope version: 3 |
 //! | 10 | 2 | Payload kind: 1 proof, 2 compressed proof |
 //! | 12 | 2 | Schema version of that payload kind: 4 |
-//! | 14 | 2 | Protocol version: 1 (`ragu-pcd-v1`) |
+//! | 14 | 2 | Protocol version: 1 (`ragu-pcd-v2`) |
 //! | 16 | 4 | Rank |
 //! | 20 | 8 | Header size, in field elements: 0, as no schema 4 payload carries a header |
 //!

@@ -13,12 +13,10 @@
 //! with `idx` given by [`StageExt::generator_index_for_a`]. A native circuit
 //! can recompute exactly that point from the transcript challenges by
 //! endoscaling each generator by the challenge's bits.
-//! That recomputation is split between the proof's own `bind_challenges`
-//! circuits, which cover the challenges squeezed before `pre_beta` and
-//! the sign and export their sum through the unified instance, and the
-//! parent's `bind_beta`, which adds `pre_beta`'s term and holds the result
-//! against the commitment it walks: `pre_beta` is squeezed after the native
-//! `eval` stage carrying the binders' partials is committed.
+//! The native binders carry prefix sums through the eval stage. After the
+//! accepted `pre_beta` squeeze, the last binder adds its lift and the sign
+//! to compute the full point. The parent compares the unified point with
+//! the stage commitment it walks and opens.
 //!
 //! ## Binding
 //!
