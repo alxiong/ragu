@@ -32,6 +32,7 @@ use ragu_primitives::{
 };
 use udon::field::Field;
 
+mod binding;
 pub mod circuits {
     pub mod collapse;
     pub mod common;
@@ -841,8 +842,12 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
                 pages.circuit(registry, MultiStage::new(step_circuit))?
             }
             Collapse => {
-                let circuit = circuits::collapse::Circuit::<C::HostCurve, R, C::Profile>::new();
-                pages.circuit(registry, MultiStage::new(circuit))?
+                let circuit =
+                    MultiStage::new(
+                        circuits::collapse::Circuit::<C::HostCurve, R, C::Profile>::new(),
+                    );
+                binding::check(&circuit)?;
+                pages.circuit(registry, circuit)?
             }
             ComputeV => {
                 let circuit = circuits::compute_v::Circuit::<C::HostCurve, R, C::Profile>::new();

@@ -1,0 +1,162 @@
+//! Prefix bindings for native commitments carried in the nested fold.
+//!
+//! Registration checks the exported point's two public coordinates against
+//! the actual fields of the nested stage. The prover and both verifiers
+//! select the native commitment through the ordered export schema.
+
+use alloc::{format, vec::Vec};
+use core::marker::PhantomData;
+
+use ragu_circuits::{
+    paging::check_stage_bindings,
+    polynomials::Rank,
+    staging::{MultiStage, stage_wire_indices, wires_of},
+};
+use ragu_core::{Error, Result};
+use udon::curve::EndomorphismAffine as Affine;
+
+use super::{PointsStage, RxIndex, circuits::collapse, stages, unified::Export};
+use crate::{
+    internal::transcript::{Alpha, Marker, Mu, MuPrime, PreBeta, Round, U, W, X, Y},
+    profile::Profile,
+};
+
+/// Field locations identified by traversing the actual typed stage gadgets.
+/// The walk's final interstitial is an export without an absorbed bridge.
+fn field<C: Affine, R: Rank, P: Profile>(role: Export) -> Result<(RxIndex, Vec<usize>)> {
+    macro_rules! point {
+        ($bridge:ident, $stage:ident, $field:ident $([$index:expr])?) => {{
+            (RxIndex::$bridge, stage_wire_indices::<_, R, stages::$stage::Stage<C, R, P>>(
+                |s| wires_of(&s.$field $([$index])?),
+            )?)
+        }};
+    }
+    Ok(match role {
+        Export::Preamble => point!(BridgeSPrime, s_prime, native_preamble),
+        Export::InnerError => point!(BridgeInnerError, inner_error, native_inner_error),
+        Export::OuterError => point!(BridgeOuterError, outer_error, native_outer_error),
+        Export::Query => point!(BridgeQuery, query, native_query),
+        Export::Eval => point!(BridgeEval, eval, native_eval),
+        Export::A => point!(BridgeAB, ab, a),
+        Export::B => point!(BridgeAB, ab, b),
+        Export::RegistryXY => point!(BridgeQuery, query, registry_xy),
+        Export::P => (
+            RxIndex::PointsStage,
+            stage_wire_indices::<_, R, PointsStage<C, P>>(|s| {
+                wires_of(
+                    s.interstitials
+                        .last()
+                        .expect("walk has a final interstitial"),
+                )
+            })?,
+        ),
+        Export::PointsBinding => point!(BridgePreamble, preamble, native_points_binding),
+        Export::PointsPreamble => point!(BridgePreamble, preamble, native_points_preamble),
+        Export::PointsRegistryWx => point!(BridgeSPrime, s_prime, native_points_registry_wx),
+        Export::PointsAb => point!(BridgeAB, ab, native_points_ab),
+        Export::PointsF => point!(BridgeF, f, native_points_f),
+        Export::Online0 => point!(BridgePreamble, preamble, online_commitments[0]),
+        Export::Online1 => point!(BridgePreamble, preamble, online_commitments[1]),
+    })
+}
+
+struct Bindings(Vec<(Export, RxIndex)>);
+
+impl Bindings {
+    fn before<C: Marker>(&self) -> Before<'_, C> {
+        Before(self, PhantomData)
+    }
+}
+
+struct Before<'a, C>(&'a Bindings, PhantomData<C>);
+
+impl<C: Marker> Before<'_, C> {
+    fn bind(&self, declarations: impl FnOnce(&Self) -> Result<()>) -> Result<()> {
+        declarations(self)
+    }
+
+    fn value(&self, role: Export) -> Result<()> {
+        let bridge = self
+            .0
+            .0
+            .iter()
+            .find(|(export, _)| *export == role)
+            .map(|entry| entry.1);
+        // Each round completes the bridge write before its squeeze. A
+        // public receive, such as BridgeHash, has no entry in this schedule.
+        if !Round::ALL
+            .into_iter()
+            .take_while(|&round| round <= C::ROUND)
+            .filter_map(Round::bridge)
+            .any(|id| Some(id) == bridge)
+        {
+            return Err(Error::Initialization(
+                format!(
+                    "{role:?} through {bridge:?} misses the {:?} squeeze",
+                    C::ROUND
+                )
+                .into(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn each<const N: usize>(&self, roles: [Export; N]) -> Result<()> {
+        roles.into_iter().try_for_each(|role| self.value(role))
+    }
+}
+
+/// Check the emitted relation first. Only successful coordinate links can
+/// supply evidence for a prefix obligation.
+pub(super) fn check<C: Affine, R: Rank, P: Profile>(
+    circuit: &MultiStage<C::Base, R, collapse::Circuit<C, R, P>>,
+) -> Result<()> {
+    let mut pairs = Vec::new();
+    let mut links = Vec::new();
+    for (index, role) in Export::ALL.into_iter().enumerate() {
+        let (bridge, coords) = field::<C, R, P>(role)?;
+        let [x, y] = coords.as_slice() else {
+            return Err(Error::Initialization(
+                "expected both bridge point coordinates".into(),
+            ));
+        };
+        let start = 5 + 2 * index;
+        pairs.extend([(start, *x), (start + 1, *y)]);
+        links.push((role, bridge));
+    }
+    check_stage_bindings(circuit, 5 + 2 * Export::ALL.len(), &pairs)?;
+    let fold = Bindings(links);
+    use Export::{A, B, PointsAb, PointsBinding, PointsF, PointsPreamble, PointsRegistryWx, Preamble, InnerError, OuterError, Query, Eval, RegistryXY, Online0, Online1};
+    fold.before::<W>()
+        .bind(|b| b.each([PointsBinding, PointsPreamble, Online0, Online1]))?;
+    fold.before::<Y>()
+        .bind(|b| b.each([Preamble, PointsRegistryWx]))?;
+    fold.before::<Mu>().bind(|b| b.value(InnerError))?;
+    fold.before::<MuPrime>().bind(|b| b.value(OuterError))?;
+    fold.before::<X>().bind(|b| b.each([A, B, PointsAb]))?;
+    fold.before::<Alpha>()
+        .bind(|b| b.each([Query, RegistryXY]))?;
+    fold.before::<U>().bind(|b| b.value(PointsF))?;
+    fold.before::<PreBeta>().bind(|b| b.value(Eval))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preambles_have_different_deadlines() {
+        let links = Bindings(alloc::vec![
+            (Export::PointsPreamble, RxIndex::BridgePreamble),
+            (Export::Preamble, RxIndex::BridgeSPrime),
+            (Export::InnerError, RxIndex::BridgeOuterError),
+            (Export::Eval, RxIndex::BridgeHash),
+        ]);
+        assert!(links.before::<W>().value(Export::PointsPreamble).is_ok());
+        assert!(links.before::<W>().value(Export::Preamble).is_err());
+        assert!(links.before::<Y>().value(Export::Preamble).is_ok());
+        assert!(links.before::<Mu>().value(Export::InnerError).is_err());
+        assert!(links.before::<PreBeta>().value(Export::Eval).is_err());
+        assert!(links.before::<PreBeta>().value(Export::PointsF).is_err());
+    }
+}

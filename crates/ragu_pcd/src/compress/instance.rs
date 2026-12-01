@@ -41,7 +41,7 @@ use crate::{
         },
         transcript::{
             ChallengeAlpha, ChallengeMu, ChallengeMuPrime, ChallengePreBeta, ChallengeU,
-            ChallengeW, ChallengeX, ChallengeY, ChallengeZ,
+            ChallengeW, ChallengeX, ChallengeY, ChallengeZ, Round,
         },
     },
     ipa::{CycleTranscript, IpaTranscript},
@@ -365,35 +365,14 @@ impl<C: ProfiledCycle> Instance<C> {
         &self,
         transcript: &mut CycleTranscript<'_, C, B>,
     ) -> Result<Option<nested::Challenges<C::CircuitField>>> {
-        use nested::RxIndex::*;
-        macro_rules! absorb {
-            ($bridge:expr) => {
-                transcript.nested().write_point(self.bridge($bridge))?
-            };
+        let mut draws = [C::CircuitField::ZERO; Round::ALL.len()];
+        for (round, draw) in Round::ALL.into_iter().zip(&mut draws) {
+            if let Some(bridge) = round.bridge() {
+                transcript.nested().write_point(self.bridge(bridge))?;
+            }
+            *draw = transcript.host().squeeze_challenge()?;
         }
-        macro_rules! squeeze {
-            () => {
-                transcript.host().squeeze_challenge()?
-            };
-        }
-        absorb!(BridgePreamble);
-        let w = squeeze!();
-        absorb!(BridgeSPrime);
-        let y = squeeze!();
-        let z = squeeze!();
-        absorb!(BridgeInnerError);
-        let mu = squeeze!();
-        absorb!(BridgeOuterError);
-        let mu_prime = squeeze!();
-        absorb!(BridgeAB);
-        let x = squeeze!();
-        absorb!(BridgeQuery);
-        let alpha = squeeze!();
-        absorb!(BridgeF);
-        let u = squeeze!();
-        absorb!(BridgeEval);
-        let pre_beta = squeeze!();
-
+        let [w, y, z, mu, mu_prime, x, alpha, u, pre_beta] = draws;
         if extract_endoscalar(pre_beta).is_err() {
             return Ok(None);
         }

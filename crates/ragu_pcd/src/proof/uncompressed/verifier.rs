@@ -68,10 +68,7 @@ use crate::{
             stages::challenges as nested_challenges,
         },
         revdot,
-        transcript::{
-            ChallengeAlpha, ChallengeMu, ChallengeMuPrime, ChallengePreBeta, ChallengeU,
-            ChallengeW, ChallengeX, ChallengeY, ChallengeZ, Transcript,
-        },
+        transcript::{Round, Transcript},
     },
     ipa::IpaCycle,
     profile::ProfiledCycle,
@@ -377,49 +374,15 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
             let mut dr = Emulator::execute();
             let mut transcript =
                 Transcript::new(&mut dr, C::circuit_poseidon(self.params), RAGU_TAG)?;
-            macro_rules! absorb {
-                ($point:expr) => {
-                    proof_check!(Point::constant(&mut dr, $point))
-                        .write(&mut dr, &mut transcript)?
-                };
+            let mut matches = true;
+            for (round, expected) in Round::ALL.into_iter().zip(proof.challenges().in_order()) {
+                if let Some(bridge) = round.bridge() {
+                    proof_check!(Point::constant(&mut dr, proof.nested_rx_commitment(bridge)))
+                        .write(&mut dr, &mut transcript)?;
+                }
+                matches &= *transcript.squeeze(&mut dr)?.value().take() == expected;
             }
-            macro_rules! squeeze {
-                ($challenge:ident) => {{
-                    let challenge: $challenge<_> = transcript.challenge(&mut dr)?;
-                    *challenge.value().take()
-                }};
-            }
-            absorb!(proof.bridge_preamble_commitment());
-            let w = squeeze!(ChallengeW);
-            absorb!(proof.bridge_s_prime_commitment());
-            let y = squeeze!(ChallengeY);
-            let z = squeeze!(ChallengeZ);
-            absorb!(proof.bridge_inner_error_commitment());
-            let mu = squeeze!(ChallengeMu);
-            absorb!(proof.bridge_outer_error_commitment());
-            let mu_prime = squeeze!(ChallengeMuPrime);
-            absorb!(proof.bridge_ab_commitment());
-            let x = squeeze!(ChallengeX);
-            absorb!(proof.bridge_query_commitment());
-            let alpha = squeeze!(ChallengeAlpha);
-            absorb!(proof.bridge_f_commitment());
-            let u = squeeze!(ChallengeU);
-            absorb!(proof.bridge_eval_commitment());
-            let pre_beta = squeeze!(ChallengePreBeta);
-
-            [w, y, z, mu, mu_prime, x, alpha, u, pre_beta]
-                == [
-                    proof.w(),
-                    proof.y(),
-                    proof.z(),
-                    proof.mu(),
-                    proof.mu_prime(),
-                    proof.x(),
-                    proof.alpha(),
-                    proof.u(),
-                    proof.pre_beta(),
-                ]
-                && extract_endoscalar(proof.pre_beta()).is_ok()
+            matches && extract_endoscalar(proof.pre_beta()).is_ok()
         };
 
         let ab_bridge_claim = pcd.proof().ab_bridge_matches()?;

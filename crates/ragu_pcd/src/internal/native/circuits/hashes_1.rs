@@ -104,10 +104,9 @@ use super::super::{
     unified::{self, OutputBuilder},
 };
 use crate::{
-    RAGU_TAG,
     internal::{
         revdot,
-        transcript::{ChallengeW, ChallengeY, ChallengeZ, Transcript},
+        transcript::{ChallengeW, ChallengeY, ChallengeZ, FoldTranscript},
     },
     profile::ProfiledCycle,
 };
@@ -262,14 +261,13 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
         let mut unified_output = OutputBuilder::new(witness.map(|w| w.unified));
 
         // Create a transcript for all challenge derivations
-        let mut transcript = Transcript::new(dr, C::circuit_poseidon(self.params), RAGU_TAG)?;
+        let mut transcript = FoldTranscript::new(dr, C::circuit_poseidon(self.params))?;
 
         // Derive w by absorbing bridge_preamble_commitment and squeezing
         let w: ChallengeW<_> = {
-            let bridge_preamble_commitment = unified_output
-                .bridge_preamble_commitment
-                .receive(dr, allocator)?;
-            bridge_preamble_commitment.write(dr, &mut transcript)?;
+            transcript.absorb(dr, |dr, bridge| {
+                unified_output.receive_bridge(dr, allocator, bridge)
+            })?;
             transcript.challenge(dr)?
         };
         unified_output.w.provide(w.clone());
@@ -283,10 +281,9 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
 
         // Derive (y, z) by absorbing bridge_s_prime_commitment and squeezing twice
         let (y, z) = {
-            let bridge_s_prime_commitment = unified_output
-                .bridge_s_prime_commitment
-                .receive(dr, allocator)?;
-            bridge_s_prime_commitment.write(dr, &mut transcript)?;
+            transcript.absorb(dr, |dr, bridge| {
+                unified_output.receive_bridge(dr, allocator, bridge)
+            })?;
             let y: ChallengeY<_> = transcript.challenge(dr)?;
             let z: ChallengeZ<_> = transcript.challenge(dr)?;
             (y, z)
@@ -305,16 +302,14 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
 
         // Absorb bridge_inner_error_commitment and verify saved transcript state
         {
-            let bridge_inner_error_commitment = unified_output
-                .bridge_inner_error_commitment
-                .receive(dr, allocator)?;
-            bridge_inner_error_commitment.write(dr, &mut transcript)?;
+            transcript.absorb(dr, |dr, bridge| {
+                unified_output.receive_bridge(dr, allocator, bridge)
+            })?;
 
             // save_state() applies a permutation (since there's pending absorbed data)
             // and returns the raw state, ready for squeeze-mode resumption in hashes_2.
             transcript
-                .save_state(dr)
-                .expect("save_state should succeed after absorbing")
+                .before_mu(dr)?
                 .enforce_equal(dr, &outer_error.sponge_state)?;
         }
 

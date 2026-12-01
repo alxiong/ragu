@@ -40,17 +40,17 @@ pub(crate) use _01_application::NativeApplication;
 use claims::{NativeFuseProofSource, NestedFuseProofSource};
 use ragu_circuits::polynomials::Rank;
 use ragu_core::{Error, Result, drivers::emulator::Emulator, maybe::Maybe};
-use ragu_primitives::{GadgetExt, Point, Uendo, vec::CollectFixed};
+use ragu_primitives::{Point, Uendo, vec::CollectFixed};
 use rand::CryptoRng;
 use udon::field::Field;
 
 use crate::{
-    Application, Pcd, RAGU_TAG,
+    Application, Pcd,
     internal::{
         nested,
         transcript::{
             ChallengeAlpha, ChallengeMu, ChallengeMuPrime, ChallengePreBeta, ChallengeU,
-            ChallengeW, ChallengeX, ChallengeY, ChallengeZ, Transcript,
+            ChallengeW, ChallengeX, ChallengeY, ChallengeZ, FoldTranscript,
         },
     },
     profile::{
@@ -319,7 +319,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         )?;
 
         let mut dr = Emulator::execute();
-        let mut transcript = Transcript::new(&mut dr, C::circuit_poseidon(self.params), RAGU_TAG)?;
+        let mut transcript = FoldTranscript::new(&mut dr, C::circuit_poseidon(self.params))?;
 
         // Each field's input stage holds the other field's commitments fixed
         // before w, so both batches supply theirs before either commits.
@@ -329,9 +329,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         self.commit_nested_online_inputs(rng, &mut builder)?;
         let nested_preamble =
             self.compute_preamble(rng, &left, &right, &application_stage, &mut builder)?;
-        let bridge_preamble_commitment =
-            Point::constant(&mut dr, builder.bridge_preamble_commitment())?;
-        bridge_preamble_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let w: ChallengeW<_> = transcript.challenge(&mut dr)?;
 
         // The step's second phase: its circuit, with zeta = w and every
@@ -373,9 +373,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &randomizers,
             &mut builder,
         )?;
-        let bridge_s_prime_commitment =
-            Point::constant(&mut dr, builder.bridge_s_prime_commitment())?;
-        bridge_s_prime_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let y: ChallengeY<_> = transcript.challenge(&mut dr)?;
         let z: ChallengeZ<_> = transcript.challenge(&mut dr)?;
         swap(&mut builder, &mut application);
@@ -409,16 +409,15 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &randomizers,
             &mut builder,
         )?;
-        let bridge_inner_error_commitment =
-            Point::constant(&mut dr, builder.bridge_inner_error_commitment())?;
-        bridge_inner_error_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
 
         // Clone-then-save: `save_state` consumes the transcript, but we need
         // the original to keep squeezing. Both paths apply the same permutation.
         let saved_transcript_state = transcript
             .clone()
-            .save_state(&mut dr)
-            .expect("save_state should succeed after absorbing")
+            .before_mu(&mut dr)?
             .into_elements()
             .into_iter()
             .map(|e| *e.value().take())
@@ -448,9 +447,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             saved_transcript_state,
             &mut builder,
         )?;
-        let bridge_outer_error_commitment =
-            Point::constant(&mut dr, builder.bridge_outer_error_commitment())?;
-        bridge_outer_error_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let mu_prime: ChallengeMuPrime<_> = transcript.challenge(&mut dr)?;
 
         preparation.y = Some(*y.value().take());
@@ -467,8 +466,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &mu_prime,
             &mut builder,
         )?;
-        let bridge_ab_commitment = Point::constant(&mut dr, builder.bridge_ab_commitment()?)?;
-        bridge_ab_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let x: ChallengeX<_> = transcript.challenge(&mut dr)?;
 
         preparation.x = Some(*x.value().take());
@@ -490,8 +490,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &randomizers,
             &mut builder,
         )?;
-        let bridge_query_commitment = Point::constant(&mut dr, builder.bridge_query_commitment())?;
-        bridge_query_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let alpha: ChallengeAlpha<_> = transcript.challenge(&mut dr)?;
 
         let (native_f, nested_f) = self.compute_f(
@@ -511,8 +512,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &application,
             &randomizers,
         )?;
-        let bridge_f_commitment = Point::constant(&mut dr, builder.bridge_f_commitment())?;
-        bridge_f_commitment.write(&mut dr, &mut transcript)?;
+        transcript.absorb(&mut dr, |dr, bridge| {
+            Point::constant(dr, builder.transcript_point(bridge)?)
+        })?;
         let u: ChallengeU<_> = transcript.challenge(&mut dr)?;
 
         self.commit_native_online_eval(u.take(), rng, &mut builder)?;
@@ -567,9 +569,14 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
                     )?;
 
                 let mut transcript = transcript.clone();
-                let bridge_eval_commitment_point =
-                    Point::constant(&mut dr, bridge_eval_commitment)?;
-                bridge_eval_commitment_point.write(&mut dr, &mut transcript)?;
+                transcript.absorb(&mut dr, |dr, bridge| {
+                    if bridge != nested::RxIndex::BridgeEval {
+                        return Err(Error::InvalidWitness(
+                            "eval retry outside the eval round".into(),
+                        ));
+                    }
+                    Point::constant(dr, bridge_eval_commitment)
+                })?;
                 let pre_beta: ChallengePreBeta<_> = transcript.challenge(&mut dr)?;
 
                 Ok((
@@ -582,7 +589,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
 
         // Every nested challenge is now known: commit the nested challenge
         // stage with a zero alpha. Its expected commitment is computed by this
-        // step's native binders and completed with beta by the parent's.
+        // step's native binders with the accepted beta term.
         let nested_challenges =
             self.commit_nested_challenges(nested_challenges_witness, pre_beta, &mut builder)?;
 

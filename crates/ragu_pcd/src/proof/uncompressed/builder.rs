@@ -436,6 +436,25 @@ pub(crate) type NestedOnline<C, R> = crate::profile::online::prover::State<
 >;
 
 impl<'params, C: ProfiledCycle, R: Rank, B: Backend> ProofBuilder<'params, C, R, B> {
+    /// Retrieve the commitment for a scheduled write preceding the eval retry.
+    pub(crate) fn transcript_point(&self, bridge: nested::RxIndex) -> Result<C::NestedCurve> {
+        use nested::RxIndex::*;
+        Ok(match bridge {
+            BridgePreamble => self.bridge_preamble_commitment(),
+            BridgeSPrime => self.bridge_s_prime_commitment(),
+            BridgeInnerError => self.bridge_inner_error_commitment(),
+            BridgeOuterError => self.bridge_outer_error_commitment(),
+            BridgeAB => self.bridge_ab_commitment()?,
+            BridgeQuery => self.bridge_query_commitment(),
+            BridgeF => self.bridge_f_commitment(),
+            _ => {
+                return Err(ragu_core::Error::InvalidWitness(
+                    "unexpected prover bridge".into(),
+                ));
+            }
+        })
+    }
+
     // A step's online batches. The fuse sets both for every profile; the
     // bootstrap proof sets neither.
     setter!(set_native_online, native_online, NativeOnline<C, R>);

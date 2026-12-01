@@ -326,19 +326,157 @@ mod sealed {
 ///
 /// The trait is sealed, so these are the only tags a [`Challenge`] is
 /// made under.
-pub trait Marker: sealed::Sealed + Copy {}
+pub trait Marker: sealed::Sealed + Copy {
+    /// The squeeze named by this challenge type.
+    const ROUND: Round;
+}
 
-impl<T: sealed::Sealed + Copy> Marker for T {}
+/// A squeeze in the interactive fold, in transcript order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[allow(missing_docs)]
+pub enum Round {
+    W,
+    Y,
+    Z,
+    Mu,
+    MuPrime,
+    X,
+    Alpha,
+    U,
+    PreBeta,
+}
 
-impl sealed::Sealed for W {}
-impl sealed::Sealed for Y {}
-impl sealed::Sealed for Z {}
-impl sealed::Sealed for Mu {}
-impl sealed::Sealed for MuPrime {}
-impl sealed::Sealed for X {}
-impl sealed::Sealed for Alpha {}
-impl sealed::Sealed for U {}
-impl sealed::Sealed for PreBeta {}
+impl Round {
+    /// Squeeze order shared by the prover, replay circuits and both verifiers.
+    pub(crate) const ALL: [Self; 9] = [
+        Self::W,
+        Self::Y,
+        Self::Z,
+        Self::Mu,
+        Self::MuPrime,
+        Self::X,
+        Self::Alpha,
+        Self::U,
+        Self::PreBeta,
+    ];
+
+    /// The complete point encoding absorbed immediately before this squeeze.
+    pub(crate) const fn bridge(self) -> Option<crate::internal::nested::RxIndex> {
+        use crate::internal::nested::RxIndex::*;
+        match self {
+            Self::W => Some(BridgePreamble),
+            Self::Y => Some(BridgeSPrime),
+            Self::Z => None,
+            Self::Mu => Some(BridgeInnerError),
+            Self::MuPrime => Some(BridgeOuterError),
+            Self::X => Some(BridgeAB),
+            Self::Alpha => Some(BridgeQuery),
+            Self::U => Some(BridgeF),
+            Self::PreBeta => Some(BridgeEval),
+        }
+    }
+}
+
+macro_rules! markers {
+    ($($marker:ident),*) => {$(
+        impl sealed::Sealed for $marker {}
+        impl Marker for $marker { const ROUND: Round = Round::$marker; }
+    )*};
+}
+markers!(W, Y, Z, Mu, MuPrime, X, Alpha, U, PreBeta);
+
+/// Fold-only transcript. Every write must select the scheduled bridge and
+/// encode its complete affine point. Cloning preserves the cursor for retries.
+pub(crate) struct FoldTranscript<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> {
+    inner: Transcript<'dr, D, P>,
+    next: usize,
+    absorbed: bool,
+}
+
+impl<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> Clone for FoldTranscript<'dr, D, P> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            next: self.next,
+            absorbed: self.absorbed,
+        }
+    }
+}
+
+impl<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> FoldTranscript<'dr, D, P> {
+    pub(crate) fn new(dr: &mut D, params: &'dr P) -> Result<Self> {
+        Ok(Self {
+            inner: Transcript::new(dr, params, crate::RAGU_TAG)?,
+            next: 0,
+            absorbed: false,
+        })
+    }
+
+    pub(crate) fn absorb<C: udon::curve::EndomorphismAffine<Base = D::F>>(
+        &mut self,
+        dr: &mut D,
+        point: impl FnOnce(
+            &mut D,
+            crate::internal::nested::RxIndex,
+        ) -> Result<ragu_primitives::Point<'dr, D, C>>,
+    ) -> Result<()> {
+        let bridge = Round::ALL
+            .get(self.next)
+            .and_then(|round| round.bridge())
+            .filter(|_| !self.absorbed)
+            .ok_or_else(|| {
+                ragu_core::Error::InvalidWitness("unexpected fold transcript write".into())
+            })?;
+        point(dr, bridge)?.write(dr, &mut self.inner)?;
+        self.absorbed = true;
+        Ok(())
+    }
+
+    pub(crate) fn challenge<T: Marker>(
+        &mut self,
+        dr: &mut D,
+    ) -> Result<Challenge<Element<'dr, D>, T>> {
+        if Round::ALL.get(self.next) != Some(&T::ROUND)
+            || self.absorbed != T::ROUND.bridge().is_some()
+        {
+            return Err(ragu_core::Error::InvalidWitness(
+                "unexpected fold transcript squeeze".into(),
+            ));
+        }
+        let value = self.inner.challenge(dr)?;
+        self.next += 1;
+        self.absorbed = false;
+        Ok(value)
+    }
+
+    pub(crate) fn before_mu(self, dr: &mut D) -> Result<TranscriptState<'dr, D, P>> {
+        if Round::ALL.get(self.next) != Some(&Round::Mu) || !self.absorbed {
+            return Err(ragu_core::Error::InvalidWitness(
+                "fold transcript saved outside the inner-error round".into(),
+            ));
+        }
+        self.inner
+            .save_state(dr)
+            .map_err(|error| ragu_core::Error::InvalidWitness(error.into()))
+    }
+
+    pub(crate) fn resume_mu(
+        dr: &mut D,
+        state: TranscriptState<'dr, D, P>,
+        params: &'dr P,
+    ) -> Result<(ChallengeMu<Element<'dr, D>>, Self)> {
+        let mut resumed = Transcript::resume_from_state(state, params);
+        let mu = resumed.challenge(dr)?;
+        Ok((
+            mu,
+            Self {
+                inner: resumed.into_transcript(),
+                next: Round::Mu as usize + 1,
+                absorbed: false,
+            },
+        ))
+    }
+}
 
 /// Marks $w$, squeezed after the `preamble` bridge: the registry's $W$ point
 /// and the application step's $\zeta$.

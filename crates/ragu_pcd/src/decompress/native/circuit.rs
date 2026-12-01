@@ -216,23 +216,13 @@ where
         // [`nested::Challenges::in_order`] order. Each scales its generator of
         // the challenge stage, pre_beta its own.
         let fuse: Vec<Element<'dr, D>> = {
-            use nested::RxIndex::*;
             let mut t = Replay::new(dr, run, RAGU_TAG)?;
             let mut fuse = Vec::with_capacity(challenge_stage::NUM + 1);
-            // The bridge commitment absorbed before each challenge, if one is.
-            let absorbed = [
-                Some(BridgePreamble),
-                Some(BridgeSPrime),
-                None,
-                Some(BridgeInnerError),
-                Some(BridgeOuterError),
-                Some(BridgeAB),
-                Some(BridgeQuery),
-                Some(BridgeF),
-                Some(BridgeEval),
-            ];
-            for (i, absorbed) in absorbed.into_iter().enumerate() {
-                if let Some(index) = absorbed {
+            for (i, round) in crate::internal::transcript::Round::ALL
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(index) = round.bridge() {
                     t.absorb_point(dr, &bridge(run, index))?;
                 }
                 let raw = t.squeeze(dr)?;

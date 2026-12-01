@@ -654,6 +654,27 @@ impl<'dr, D: Driver<'dr>, C: Cycle<CircuitField = D::F>> Output<'dr, D, C> {
 impl<'dr, D: Driver<'dr>, A: Allocator<'dr, D>, C: Cycle<CircuitField = D::F>>
     OutputBuilder<'dr, D, A, C>
 {
+    /// Select the exact public point read by a fold transcript write.
+    pub(crate) fn receive_bridge(
+        &mut self,
+        dr: &mut D,
+        allocator: &mut A,
+        bridge: crate::internal::nested::RxIndex,
+    ) -> Result<Point<'dr, D, C::NestedCurve>> {
+        use crate::internal::nested::RxIndex::*;
+        match bridge {
+            BridgePreamble => self.bridge_preamble_commitment.receive(dr, allocator),
+            BridgeSPrime => self.bridge_s_prime_commitment.receive(dr, allocator),
+            BridgeInnerError => self.bridge_inner_error_commitment.receive(dr, allocator),
+            BridgeOuterError => self.bridge_outer_error_commitment.receive(dr, allocator),
+            BridgeAB => self.bridge_ab_commitment.receive(dr, allocator),
+            BridgeQuery => self.bridge_query_commitment.receive(dr, allocator),
+            BridgeF => self.bridge_f_commitment.receive(dr, allocator),
+            BridgeEval => self.bridge_eval_commitment.receive(dr, allocator),
+            _ => Err(ragu_core::Error::InvalidWitness("unabsorbed bridge".into())),
+        }
+    }
+
     /// Finishes building, wraps the output in [`WithSuffix`], and returns
     /// the updated [`Instance`] (with this circuit's coverage accumulated).
     ///
