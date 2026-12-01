@@ -11,7 +11,44 @@ use ragu_circuits::polynomials::Rank;
 use ragu_core::Result;
 use ragu_primitives::vec::Len;
 
-pub(super) fn synthesize<'params, C: ProfiledCycle, R: Rank, const H: usize>(
+use super::RxIndex;
+use crate::profile::paging;
+pub(crate) fn record<'a, 'params, C: ProfiledCycle, R: Rank, const H: usize>(
+    pages: &'a mut paging::Registrar<'params, C::CircuitField, R>,
+    params: &'params C::Params,
+    log2_circuits: u32,
+    selection: paging::Selection,
+) -> Result<Fold<'a, 'params, C::CircuitField, R>> {
+    macro_rules! input {
+        ($stage:ty, $role:ident) => {
+            ragu_circuits::paging::regular::Declaration::of::<_, R, $stage>(paging::stage_id(
+                RxIndex::$role.position::<C::Profile>(),
+            )?)
+        };
+    }
+    pages.source::<C>(
+        &[
+            input!(stages::points::BindingStage<C::NestedCurve,C::Profile>, PointsBinding),
+            input!(stages::preamble::Stage<C,R,H>, Preamble),
+            input!(stages::outer_error::Stage<C,R,H, RevdotParameters<C::Profile>>, OuterError),
+            input!(stages::inner_error::Stage<C,R,H, RevdotParameters<C::Profile>>, InnerError),
+            input!(stages::query::Stage<C,R,H>, Query),
+            input!(stages::eval::Stage<C,R,H>, Eval),
+            input!(stages::points::PreambleStage<C::NestedCurve,C::Profile>, PointsPreamble),
+            input!(stages::points::RegistryWxStage<C::NestedCurve,C::Profile>, PointsRegistryWx),
+            input!(stages::points::AbStage<C::NestedCurve,C::Profile>, PointsAb),
+            input!(stages::points::FStage<C::NestedCurve,C::Profile>, PointsF),
+            input!(stages::points::WalkStage<C::NestedCurve,C::Profile>, PointsWalk),
+        ],
+        Some((H, log2_circuits)),
+        selection,
+    )?;
+    let mut fold = Fold::new(pages);
+    synthesize::<C, R, H>(&mut fold, params, log2_circuits)?;
+    Ok(fold)
+}
+
+fn synthesize<'params, C: ProfiledCycle, R: Rank, const H: usize>(
     fold: &mut Fold<'_, 'params, C::CircuitField, R>,
     params: &'params C::Params,
     log2_circuits: u32,

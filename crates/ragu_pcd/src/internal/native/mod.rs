@@ -225,7 +225,7 @@ pub mod circuits {
 }
 
 pub mod claims;
-mod fold;
+pub(crate) mod fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -978,26 +978,6 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE
     // pages and their masks in the extension's slots.
     use crate::profile::paging;
     let mut pages = paging::Registrar::new::<C::Profile>(false, HEADER_SIZE);
-    macro_rules! input {
-        ($stage:ty, $role:ident) => {
-            ragu_circuits::paging::regular::Declaration::of::<_, R, $stage>(paging::stage_id(
-                RxIndex::$role.position::<C::Profile>(),
-            )?)
-        };
-    }
-    pages.source::<C>(&[
-        input!(stages::points::BindingStage<C::NestedCurve,C::Profile>, PointsBinding),
-        input!(stages::preamble::Stage<C,R,HEADER_SIZE>, Preamble),
-        input!(stages::outer_error::Stage<C,R,HEADER_SIZE, RevdotParameters<C::Profile>>, OuterError),
-        input!(stages::inner_error::Stage<C,R,HEADER_SIZE, RevdotParameters<C::Profile>>, InnerError),
-        input!(stages::query::Stage<C,R,HEADER_SIZE>, Query),
-        input!(stages::eval::Stage<C,R,HEADER_SIZE>, Eval),
-        input!(stages::points::PreambleStage<C::NestedCurve,C::Profile>, PointsPreamble),
-        input!(stages::points::RegistryWxStage<C::NestedCurve,C::Profile>, PointsRegistryWx),
-        input!(stages::points::AbStage<C::NestedCurve,C::Profile>, PointsAb),
-        input!(stages::points::FStage<C::NestedCurve,C::Profile>, PointsF),
-        input!(stages::points::WalkStage<C::NestedCurve,C::Profile>, PointsWalk),
-    ], Some((HEADER_SIZE, log2_circuits)), selection)?;
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::native_extension_pages::<C::Base, R, HEADER_SIZE>(params)?)?;
@@ -1014,8 +994,7 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE
             })
             .collect(),
     );
-    let mut relation = paging::Fold::new(&mut pages);
-    fold::synthesize::<C, R, HEADER_SIZE>(&mut relation, params, log2_circuits)?;
+    let relation = fold::record::<C, R, HEADER_SIZE>(&mut pages, params, log2_circuits, selection)?;
     registry = relation.register(registry)?;
     for id in InternalCircuitIndex::all::<C::Profile>() {
         use InternalCircuitIndex::*;

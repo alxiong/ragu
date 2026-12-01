@@ -2611,3 +2611,49 @@ fn only_actual_transcript_components_authenticate_a_public_field() -> Result<()>
     );
     Ok(())
 }
+
+#[test]
+fn packed_registry_page_enforces_both_sources_and_their_shared_public_column() -> Result<()> {
+    let stages = [regular::Declaration::of::<Fp, R, Seeds>(7)];
+    let seeds = [3, 5, 7, 11].map(Fp::from);
+    let stage = <Seeds as StageExt<Fp, R>>::rx(Blind::random(&mut rand::rng()), seeds)?;
+    let first = MultiStage::new(Seeded::<5>);
+    let second = MultiStage::new(Seeded::<6>);
+    let mut source = composition::Source::new(&stages)?;
+    source.record(&first, &[7])?;
+    source.record(&first, &[7])?;
+    let ports = || composition::PortLayout {
+        columns: vec![0],
+        phase: 0,
+    };
+    let packed = |source: &composition::Source<Fp, R>| -> Result<_> {
+        let [(assignment, page)] = source
+            .pack(&[ports(), ports()])?
+            .try_into()
+            .ok()
+            .expect("one page");
+        assert_eq!(assignment.sections, 0..2);
+        Ok(page)
+    };
+    let (mut gates, expected, ()) = composition::capture_section(&first, seeds)?;
+    gates.extend_from_within(..);
+    assert!(page_claim_holds(
+        packed(&source)?,
+        (&gates, &expected),
+        &expected,
+        &stage
+    )?);
+    let mut other = composition::Source::new(&stages)?;
+    other.record(&first, &[7])?;
+    other.record(&second, &[7])?;
+    let (mut gates, _, ()) = composition::capture_section(&first, seeds)?;
+    let (tail, public, ()) = composition::capture_section(&second, seeds)?;
+    gates.extend(tail);
+    assert!(!page_claim_holds(
+        packed(&other)?,
+        (&gates, &public),
+        &public,
+        &stage
+    )?);
+    Ok(())
+}

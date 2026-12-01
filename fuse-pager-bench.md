@@ -34,3 +34,17 @@ Moving from eight to nine endoscalings per full Standard walk page in isolation 
 ### 1. Record the full relation before emitting pages
 
 The native and nested source entry points are [native/fold.rs](crates/ragu_pcd/src/internal/native/fold.rs) and [nested/fold.rs](crates/ragu_pcd/src/internal/nested/fold.rs). Each records the complete relation on one driver before page emission starts. Registration consumes checked replay programs. The constituent gadgets still supply the witness and the first cut still has one public target per provider. This refactor preserves the baseline layout.
+
+### 2. Assign public outputs and merge compatible source intervals
+
+The offline pass packs all native operations together and all nested operations together. It minimizes the page count over consecutive, whole-gadget intervals at the supplied recursive dimensions. A candidate must fit the gate and row budgets, authenticate every stage read, have one legal public target, and use witnesses available in the same proving round. Each generated circuit equates the repeated public columns of all its source operations. The checker re-records its gates, constraints, routine calls and public outputs before it enters a fresh registry.
+
+| Physical Fuse pages at baseline child dimensions | Standard baseline | Standard packed | Aggregator baseline | Aggregator packed |
+|---|---:|---:|---:|---:|
+| Native | 19 | 14 | 47 | 44 |
+| Nested | 13 | 12 | 42 | 42 |
+| **Registered pages** | **32** | **26** | **89** | **86** |
+
+These are measured stand-alone registries at rank 14, width 19 and three application steps. They contain only generated pages. The Standard cut joins both transcript halves with collapse, pairs two binders, joins the remaining binders with the child binding check, and combines nested collapse with batch evaluation. Aggregator merges the second transcript half with collapse and eliminates two more native slots in the binding chain. The input shapes still describe the baseline children. A recursively verified proof size requires the consuming claims, masks, witness and wire format to use the same physical pages.
+
+Reproduce this row with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager packed_fold_registry -- --ignored --nocapture`.

@@ -685,7 +685,7 @@ pub(super) fn relocated<F: Field, R: Rank, A: Circuit<F>, B: Circuit<F>>(
 pub(super) fn composed<F: Field, R: Rank, C: Circuit<F>>(
     source: &Recording<F>,
     atoms: &[super::record::Atom],
-    fields: &[u32],
+    (fields, equalities): (&[u32], &[(u32, u32)]),
     page: &C,
     first: usize,
     inputs: &BTreeMap<u32, u32>,
@@ -708,7 +708,7 @@ pub(super) fn composed<F: Field, R: Rank, C: Circuit<F>>(
         }
     }
     if emitted.num_gates != first + gates.len()
-        || emitted.constraints.len() != rows.len() + fields.len() + 1
+        || emitted.constraints.len() != rows.len() + equalities.len() + fields.len() + 1
         || emitted.invocations.len() != calls.len()
         || emitted.num_gates > R::blind_gate()
         || emitted.constraints.len() >= R::num_coeffs()
@@ -733,6 +733,11 @@ pub(super) fn composed<F: Field, R: Rank, C: Circuit<F>>(
     let expected = rows
         .into_iter()
         .map(|r| source.expand(source.raw[r].1.clone()))
+        .chain(
+            equalities
+                .iter()
+                .map(|&(a, b)| source.expand(vec![(a, F::ONE), (b, -F::ONE)])),
+        )
         .chain(
             fields
                 .iter()

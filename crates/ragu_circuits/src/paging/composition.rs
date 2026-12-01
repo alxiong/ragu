@@ -27,6 +27,10 @@ use crate::{
     staging::{MultiStage, Stage, StageBuilder, StageExt},
 };
 
+mod packing;
+pub use super::page::capture_section;
+pub use packing::{PackedPage, PageAssignment, PortLayout};
+
 struct Input {
     role: StageId,
     path: Vec<TypeId>,
@@ -53,6 +57,10 @@ pub struct Source<F: Field, R: Rank> {
 struct Section {
     interval: Interval,
     operations: Range<usize>,
+    encoded_end: usize,
+    encoded_rows: usize,
+    encoded_gates: usize,
+    loaded: Vec<StageId>,
     gates: Range<usize>,
     body_rows: usize,
     body_adds: usize,
@@ -285,6 +293,10 @@ impl<F: Field, R: Rank> Source<F, R> {
         self.sections.push_back(Section {
             interval,
             operations: op_start..op_end,
+            encoded_end: source.operations.len(),
+            encoded_rows: source.raw.len() - row_start,
+            encoded_gates: source.num_gates - start,
+            loaded: loaded.to_vec(),
             gates: start..start + body_gates,
             body_rows,
             body_adds,
@@ -327,6 +339,7 @@ impl<F: Field, R: Rank> Source<F, R> {
             fields,
             live,
             first,
+            ..
         } = self
             .sections
             .pop_front()
@@ -403,7 +416,7 @@ impl<F: Field, R: Rank> Source<F, R> {
                 source,
                 &source.atoms
                     [self.first + self.previous_end as usize..self.first + selected.end as usize],
-                &fields,
+                (&fields, &[]),
                 &page,
                 first,
                 &live,

@@ -31,6 +31,25 @@ use crate::{
     trace::Trace,
 };
 
+/// Capture a logical fold operation's fresh assignments in synthesis order,
+/// including gates introduced by its public encoder. Its auxiliary result
+/// feeds later operations independently of the selected physical page.
+pub fn capture_section<'a, F: Field, R: Rank, S: Pageable<F, R>>(
+    circuit: &MultiStage<F, R, S>,
+    witness: S::Witness<'a>,
+) -> Result<(Vec<[F; 4]>, Vec<F>, S::Aux<'a>)> {
+    use ragu_primitives::GadgetExt;
+    let mut dr = Shadow::<F, Always<()>>::new();
+    let (output, aux) = circuit
+        .witness(&mut dr, Always::maybe_just(|| witness))?
+        .into_parts();
+    let mut fields = Vec::new();
+    output.write(&mut dr, &mut fields)?;
+    let public = fields.iter().map(|field| *field.value().take()).collect();
+    let first = Stages::of::<F, R, S>().own_start();
+    Ok((dr.values.split_off(first), public, aux.take()))
+}
+
 /// The driver that walks a circuit for what a replay of its pages cannot
 /// give: the public output, over wires named as the planning driver names
 /// them, and with a witness the value of every gate. It emits nothing, and

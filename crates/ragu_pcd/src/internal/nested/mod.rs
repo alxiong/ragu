@@ -770,7 +770,7 @@ pub enum RxComponent {
 }
 
 pub mod claims;
-mod fold;
+pub(crate) mod fold;
 pub mod online;
 pub mod pcs;
 pub mod unified;
@@ -813,36 +813,6 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank>(
     // other pages and their masks in the extension's slots.
     use crate::profile::paging;
     let mut pages = paging::Registrar::new::<C::Profile>(true, 0);
-    macro_rules! input {
-        ($stage:ty, $role:ident) => {
-            (
-                (core::any::TypeId::of::<$stage>(), RxIndex::$role),
-                ragu_circuits::paging::regular::Declaration::of::<C::ScalarField, R, $stage>(
-                    paging::stage_id(RxIndex::$role.position::<C::Profile>())?,
-                ),
-            )
-        };
-    }
-    let (roles, stages): (alloc::vec::Vec<_>, alloc::vec::Vec<_>) = [
-        input!(
-            crate::internal::endoscalar::EndoscalarStage,
-            EndoscalarStage
-        ),
-        input!(stages::bridge_hash::Stage<C::HostCurve>, BridgeHash),
-        input!(PointsStage<C::HostCurve,C::Profile>, PointsStage),
-        input!(stages::preamble::Stage<C::HostCurve,R,C::Profile>, BridgePreamble),
-        input!(stages::s_prime::Stage<C::HostCurve,R,C::Profile>, BridgeSPrime),
-        input!(stages::inner_error::Stage<C::HostCurve,R,C::Profile>, BridgeInnerError),
-        input!(stages::outer_error::Stage<C::HostCurve,R,C::Profile>, BridgeOuterError),
-        input!(stages::ab::Stage<C::HostCurve,R,C::Profile>, BridgeAB),
-        input!(stages::query::Stage<C::HostCurve,R,C::Profile>, BridgeQuery),
-        input!(stages::f::Stage<C::HostCurve,R,C::Profile>, BridgeF),
-        input!(stages::eval::Stage<C::HostCurve,R,C::Profile>, BridgeEval),
-        input!(stages::challenges::Stage<C::HostCurve,R,C::Profile>, ChallengeStage),
-    ]
-    .into_iter()
-    .unzip();
-    pages.source::<C>(&stages, None, selection)?;
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::nested_extension_pages::<C::Base, R>(params)?)?;
@@ -863,8 +833,7 @@ pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank>(
             })
             .collect(),
     );
-    let mut relation = paging::Fold::new(&mut pages);
-    fold::synthesize::<C, R>(&mut relation, &roles)?;
+    let relation = fold::record::<C, R>(&mut pages, selection)?;
     registry = relation.register(registry)?;
     // Circuits first, then masks — matching RegistryBuilder::finalize()
     // concatenation order and InternalCircuitIndex::circuit_index().

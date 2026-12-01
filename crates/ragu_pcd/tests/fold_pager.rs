@@ -279,3 +279,42 @@ fn compare_walk_cuts() -> Result<()> {
     assert!(app.verify_compressed(&app.compress(&parent, &mut rng)?)?);
     Ok(())
 }
+
+/// Count physical circuits inserted into a clean registry on each side. This
+/// iteration holds the child shape fixed to isolate the effect of the new cut.
+#[test]
+#[ignore = "offline whole-fold page search"]
+fn packed_fold_registry() -> Result<()> {
+    fn measure<C: ProfiledCycle<Params = ragu_core::pasta::PastaParams>>(
+        params: &C::Params,
+    ) -> Result<()> {
+        let (native, nested) =
+            ragu_pcd::profile::paging::pack_fold::<C, WalletRank, 19>(params, 3)?;
+        let groups = |pages: &[ragu_circuits::paging::composition::PageAssignment]| {
+            pages
+                .iter()
+                .filter(|page| page.sections.len() > 1)
+                .map(|page| page.sections.clone())
+                .collect::<Vec<_>>()
+        };
+        println!(
+            "{} physical native {}, nested {}, merged native {:?}, nested {:?}",
+            C::Profile::NAME,
+            native.len(),
+            nested.len(),
+            groups(&native),
+            groups(&nested)
+        );
+        for side in [&native, &nested] {
+            assert_eq!(side[0].sections.start, 0);
+            assert!(
+                side.windows(2)
+                    .all(|w| w[0].sections.end == w[1].sections.start)
+            );
+        }
+        assert!(native.iter().any(|page| page.sections.len() > 1));
+        Ok(())
+    }
+    measure::<Pasta>(ragu_pcd::pasta::baked())?;
+    measure::<Profiled<Pasta, Aggregator<19>>>(ragu_pcd::pasta::baked_aggregator())
+}

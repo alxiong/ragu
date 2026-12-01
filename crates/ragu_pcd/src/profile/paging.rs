@@ -715,6 +715,24 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
         S::Last: 'static,
     {
         let which = gadget.inner().which();
+        let target = which.target();
+        let schema = if target == Target::Unit {
+            &[][..]
+        } else {
+            &self.registrar.schema
+        };
+        for field in ragu_circuits::paging::check_public_transcript(
+            &gadget,
+            schema,
+            (self.registrar.extra)(target, self.registrar.header_size),
+            !self.registrar.nested,
+            which.transcript(),
+        )? {
+            if !self.registrar.owners.insert(field) {
+                return refuse(which, format!("public field {field} has two owners"));
+            }
+        }
+        self.registrar.registered.push(which);
         let source = self
             .registrar
             .source
@@ -725,6 +743,69 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
             registrar.emit(registry, gadget)
         }));
         Ok(())
+    }
+
+    /// Register only newly generated pages in an empty registry. Measure the
+    /// physical entries added and keep their source ownership for the census.
+    #[cfg(feature = "test-utils")]
+    pub(crate) fn measure(self) -> Result<Vec<ragu_circuits::paging::composition::PageAssignment>> {
+        use ragu_circuits::paging::composition::PortLayout;
+        let registrar = self.registrar;
+        for (field, _) in &registrar.schema {
+            if !registrar.owners.contains(field) {
+                return Err(Error::Initialization(
+                    format!("unowned fold field {field}").into(),
+                ));
+            }
+        }
+        let unified = registrar
+            .schema
+            .iter()
+            .map(|(_, width)| width)
+            .sum::<usize>();
+        let mut ports = Vec::new();
+        for &which in &registrar.registered {
+            let target = which.target();
+            let shared = if target == Target::Unit { 0 } else { unified };
+            let extra = (registrar.extra)(target, registrar.header_size);
+            // Distinct extension schemas have disjoint public column names.
+            // Each begins with the full side-specific unified instance.
+            let mut columns = (0..shared as u32).collect::<Vec<_>>();
+            let base = (target as u32 + 1) << 24;
+            if extra >= 1 << 24 || shared >= 1 << 24 {
+                return Err(Error::Initialization(
+                    "fold public schema is too wide".into(),
+                ));
+            }
+            columns.extend((0..extra as u32).map(|i| base + i));
+            if !registrar.nested {
+                columns.push(u32::MAX);
+            }
+            let walk = matches!(
+                which,
+                Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
+            );
+            ports.push(PortLayout {
+                columns,
+                phase: u8::from(walk),
+            });
+        }
+        let source = registrar
+            .source
+            .take()
+            .ok_or_else(|| Error::Initialization("missing complete fold".into()))?;
+        let mut registry = RegistryBuilder::<F, R>::new();
+        let mut assignments = Vec::new();
+        for (assignment, page) in source.pack(&ports)? {
+            registry = registry.register_internal_circuit(page)?;
+            assignments.push(assignment);
+        }
+        if registry.num_internal_circuits() != assignments.len() {
+            return Err(Error::Initialization(
+                "physical registry differs from fold census".into(),
+            ));
+        }
+        Ok(assignments)
     }
 
     pub(crate) fn register(
@@ -1177,24 +1258,6 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             .page(self.plans.intervals.len(), which.target())?;
         let (interval, compiled) = source.emit(&circuit, !S::PAGED, pin)?;
         self.plans.intervals.push(interval);
-        self.registered.push(which);
-        let target = which.target();
-        let schema = if target == Target::Unit {
-            &[][..]
-        } else {
-            &self.schema
-        };
-        for field in ragu_circuits::paging::check_public_transcript(
-            &*circuit,
-            schema,
-            (self.extra)(target, self.header_size),
-            !self.nested,
-            which.transcript(),
-        )? {
-            if !self.owners.insert(field) {
-                return refuse(which, format!("public field {field} has two owners"));
-            }
-        }
         if let Some(compiled) = compiled {
             // Native point walks are traced in the P round, before the scalar
             // providers that precede them in registry order.
@@ -1510,6 +1573,29 @@ impl<F: Field, R: Rank> Prover<F, R> {
         }
         Ok(())
     }
+}
+
+/// Pack and register each complete fold in its own empty registry at the
+/// selected profile's input dimensions. Only checked physical pages appear in
+/// the result. This measures one iteration before updating recursive dimensions.
+#[cfg(feature = "test-utils")]
+#[allow(clippy::type_complexity)]
+pub fn pack_fold<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+    application_steps: usize,
+) -> Result<(
+    Vec<ragu_circuits::paging::composition::PageAssignment>,
+    Vec<ragu_circuits::paging::composition::PageAssignment>,
+)> {
+    C::Profile::check()?;
+    let domain = native::total_circuit_counts::<C::Profile>(application_steps).1;
+    let mut registrar = Registrar::new::<C::Profile>(false, H);
+    let native =
+        native::fold::record::<C, R, H>(&mut registrar, params, domain, Selection::Record)?
+            .measure()?;
+    let mut registrar = Registrar::new::<C::Profile>(true, 0);
+    let nested = nested::fold::record::<C, R>(&mut registrar, Selection::Record)?.measure()?;
+    Ok((native, nested))
 }
 
 /// Register the two fold sides at a candidate's own recursive shape. Used by
