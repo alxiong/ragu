@@ -348,26 +348,50 @@ A side's recipe has a two-byte version, four bytes per stage for its role
 and parent, and seven bytes per page for its exclusive atom end, terminal
 stage and public target. Three bytes shared across both sides select the
 challenge prefixes whose points the Eval stage carries between binder pages.
-Standard and Aggregator use prefix lengths 2, 4 and 6. The protocol's stage types fix capacities and input
-order. Each row of the table counts one specialization, including its shared
-tables. Expanded programs and proof bytes are separate costs.
+Standard and Aggregator use prefix lengths 2, 4 and 6. The protocol's stage
+types fix capacities and input order. Each row counts one specialization,
+including its shared tables. Expanded programs and proof bytes are separate
+costs.
+
+A profile can supply its own tables through `Profile::fold_recipe`. Registration
+checks the selected terminal against its ancestry, the ordered public target
+and the actual claims. Whole gates and routine invocations can cross a typed
+witness-provider boundary. The original provider supplies those gate
+assignments and the receiving page enforces them. In these packed recipes,
+the typed witness provider supplies the public output wrapper for each page.
+An interval can take a suffix of one provider and a prefix of the next when
+its original stage inputs are available and its public port can be encoded.
+The regular pager also supports adding checked copies on a shared ancestor
+stage. The two packed fold profiles use the existing committed slots.
+
+At its own recursive dimensions, nine endoscalings require 4,125 gates and
+7,871 rows on the first native walk page. The first nested walk page needs
+4,146 gates and 7,870 rows. Both exceed the wallet rank's 4,095-gate limit.
+The points stages have the same reservations at header widths 4 and 50.
 
 The offline `compare_walk_cuts` test registers both wallet sides with one
 application step. It rebuilds the claims, quotient sizes and point walks at
-each candidate's own recursive dimensions. A single optimized run on an
-AMD Ryzen 7 PRO 8840HS gave the
-following cold registration times. Timing starts at registry construction and
-ends when the checked programs are available, before hashing or proof creation.
+each candidate's own recursive dimensions. The following times are from a
+single optimized run on an AMD Ryzen 7 PRO 8840HS. Recording derives the
+page ends. Loading starts with a fresh registry builder and validates the
+explicit ends. Both timings stop before registry hashing and proof creation.
 
-| Header width | Endoscalings per walk page | Native pages | Nested pages | Registration |
-|---|---:|---:|---:|---:|
-| 4 | 7 | 21 | 15 | 2.35 s |
-| 4 | 8 | 19 | 13 | 2.21 s |
-| 50 | 7 | 21 | 15 | 2.25 s |
-| 50 | 8 | 19 | 13 | 2.19 s |
+| Header width | Endoscalings per walk page | Native pages | Nested pages | Record candidate | Load recipe |
+|---|---:|---:|---:|---:|---:|
+| 4 | 7 | 21 | 15 | 2.66 s | 2.67 s |
+| 4 | 8 | 19 | 13 | 2.61 s | 2.57 s |
+| 50 | 7 | 21 | 15 | 2.68 s | 2.66 s |
+| 50 | 8 | 19 | 13 | 2.58 s | 2.58 s |
+
+Using the wallet's native and nested source registries, an Aggregator recipe
+load took 20.79 s at width 4 and 21.00 s at width 50. These timings include
+registration of its decompression circuits. The end-to-end width tests compare
+the independently recorded ends with those used to produce the Aggregator proof.
 
 To repeat the comparison, run
 `cargo test --profile fast-test -p ragu_pcd --all-features --test fold_pager compare_walk_cuts -- --ignored --nocapture`.
-The output includes the Rust page tables for every candidate. The neighboring
-profile also puts the seventh challenge multiplication on the third binder
-page. It checks its changed Eval partial through a parent and a compressed root.
+The census records its candidate independently of the checked-in ends.
+It then loads those ends and checks the emitted relations. Its output includes
+the Rust page tables for every candidate. The neighboring profile also puts
+the seventh challenge multiplication on the third binder page. It checks its changed
+Eval partial through a parent and a compressed root.
