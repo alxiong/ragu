@@ -1,5 +1,7 @@
 # Fuse pager benchmark and iteration log
 
+At width 19 the current build verifies Standard with **25 Fuse pages and 5,952 compressed bytes**, and Aggregator with **85 Fuse pages and 17,600 compressed bytes**. [Registered page counts and gate costs](#4-select-the-shared-width-partition-at-the-new-recursive-shape)
+
 Rank 14, 19 header fields and three application steps. The starting point on `fuse-pager` is `a357eb25`. The comparison is the last packing commit measured in [PR #1045](https://github.com/tachyon-zcash/ragu/pull/1045), `bdc205952`. Standalone walks count only dedicated walk pages. A fold or walk-finish circuit that absorbs a tail counts under other Fuse.
 
 | Fuse circuits | Standard baseline | Standard #1045 | Aggregator baseline | Aggregator #1045 |
