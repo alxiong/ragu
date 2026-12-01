@@ -87,8 +87,13 @@ impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize, const SLOT: usize> Ste
 fn page_counts(label: &str, reports: [&ragu_circuits::paging::PagingReport; 2]) -> [usize; 2] {
     for (field, report) in ["native", "nested"].into_iter().zip(reports) {
         let own: usize = report.pages.iter().map(|page| page.gates).sum();
+        let mut reservations = std::collections::BTreeMap::new();
+        for page in &report.pages {
+            *reservations.entry(page.reserved_gates).or_insert(0usize) += 1;
+            assert!(page.reserved_gates + page.gates <= 4095);
+        }
         println!(
-            "{label} {field}: {} source gates, {} source stage and system gates, {} carried forms, {}..={} own gates per page",
+            "{label} {field}: {} source gates, {} source stage and system gates, {} carried forms, {}..={} own gates per page, physical reservations (gates: pages) {reservations:?}",
             own,
             report.num_gates - own,
             report.slots,

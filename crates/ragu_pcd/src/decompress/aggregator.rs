@@ -292,6 +292,7 @@ impl<const HEADER_SIZE: usize> Profile for Aggregator<HEADER_SIZE> {
     } else {
         [88, 82]
     });
+    const NESTED_PREFIX_PAGES: usize = 30;
     const FOLD_CARRY: [usize; 2] = [1024, 512];
     const NAME: &'static str = AGGREGATOR_NAME;
     const BUILT_IN: Option<BuiltIn> = Some(BuiltIn(TypeId::of::<Self>));

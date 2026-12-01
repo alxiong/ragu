@@ -221,12 +221,26 @@ impl Costs {
     }
 }
 
+/// Intermediate pages which can read every required source gate at this
+/// terminal. Largest first so that pages exceeding the full-path budget
+/// have priority, with source order breaking ties.
+pub(super) fn prefix_candidates(report: &PagingReport, end: usize) -> Vec<usize> {
+    let mut candidates: Vec<_> = report.pages[..report.pages.len() - 1]
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.stage_gates.iter().all(|&g| g < end))
+        .map(|(i, _)| i)
+        .collect();
+    candidates.sort_unstable_by_key(|&i| (core::cmp::Reverse(report.pages[i].gates), i));
+    candidates
+}
+
 impl Layout {
     /// Minimize total boundary cost over every legal gate cut. For a fixed
     /// end, every nonempty predecessor pays the same boundary cost. A moving
     /// minimum over predecessors within one page therefore gives an exact
     /// solution in O(pages × legal boundaries), including backtracking.
-    fn fit_all(costs: &Costs, stages: &Stages, limit: usize) -> Result<Self> {
+    fn fit_all(costs: &Costs, stages: &Stages, limit: usize, capacities: &[usize]) -> Result<Self> {
         let carry = stages.carry_gates();
         let room = limit
             .checked_sub(carry.end)
@@ -243,17 +257,24 @@ impl Layout {
         let mut least = vec![u64::MAX; n];
         least[0] = 0;
         let mut cuts = Vec::with_capacity(pages);
+        let mut remaining = if capacities.is_empty() {
+            pages.saturating_mul(room)
+        } else {
+            capacities.iter().sum()
+        };
+        let mut reached = 0usize;
         for page in 1..=pages {
+            let room = capacities.get(page - 1).copied().unwrap_or(room);
+            reached = reached.saturating_add(room);
+            remaining = remaining.saturating_sub(room);
             let mut next = vec![u64::MAX; n];
             // The remaining pages must be able to reach the end, and every
             // page contributes at least one gate.
             let lo = ends
-                .partition_point(|&end| {
-                    end < own.saturating_sub((pages - page).saturating_mul(room))
-                })
+                .partition_point(|&end| end < own.saturating_sub(remaining))
                 .max(page);
             let hi = ends
-                .partition_point(|&end| end <= page.saturating_mul(room))
+                .partition_point(|&end| end <= reached)
                 .min(n.saturating_sub(pages - page));
             let mut from = vec![0u32; hi.saturating_sub(lo)];
             let mut window = VecDeque::<usize>::new();
@@ -282,6 +303,12 @@ impl Layout {
             cuts.push((lo, from));
         }
         if least[n - 1] == u64::MAX {
+            if !capacities.is_empty() {
+                return refuse(format!(
+                    "{pages} nonempty pages cannot cover {own} gates at the selected stage terminals ({} gates available)",
+                    capacities.iter().sum::<usize>()
+                ));
+            }
             let mut end = 0;
             let mut minimum = 0;
             while end + 1 < n {
@@ -1519,6 +1546,7 @@ fn arrange<F: Field>(
             .iter()
             .enumerate()
             .map(|(page, acc)| PageReport {
+                reserved_gates: layout.window().start,
                 gates: layout.starts.get(page + 1).copied().unwrap_or(num_gates)
                     - layout.starts[page],
                 constraints: acc.constraints,
@@ -1625,15 +1653,17 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
     /// Fails if the rank, number of nonempty pages, or carry stage cannot hold
     /// the resulting relation.
     pub fn cut_freely(circuit: impl Into<Arc<MultiStage<F, R, S>>>, pages: usize) -> Result<Self> {
-        Self::free_at(circuit.into(), pages, R::blind_gate())
+        Self::free_at(circuit.into(), pages, R::blind_gate(), None)
     }
 
     pub(super) fn free_at(
         circuit: Arc<MultiStage<F, R, S>>,
         pages: usize,
         limit: usize,
+        prefix: Option<(usize, usize)>,
     ) -> Result<Self> {
-        let (mut draft, report, recording) = Self::drafted_with(&circuit, pages, limit, true)?;
+        let (mut draft, report, recording) =
+            Self::drafted_with(&circuit, pages, limit, true, prefix)?;
         draft.compile(&recording);
         Ok(Self::over(circuit, Arc::new(draft.finish()), report))
     }
@@ -1667,7 +1697,7 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         pages: usize,
         limit: usize,
     ) -> Result<(Draft<F>, PagingReport, Recording<F>)> {
-        Self::drafted_with(circuit, pages, limit, false)
+        Self::drafted_with(circuit, pages, limit, false, None)
     }
 
     fn drafted_with(
@@ -1675,6 +1705,7 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         pages: usize,
         limit: usize,
         exact: bool,
+        prefix: Option<(usize, usize)>,
     ) -> Result<(Draft<F>, PagingReport, Recording<F>)> {
         let stages = &Stages::of::<F, R, S>().pages(pages);
         stages.check()?;
@@ -1690,12 +1721,68 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         let own_start = stages.own_start();
         let cut = |placement: Placement| -> Result<_> {
             let costs = Costs::of(&recording, &placement, stages, exact);
-            let layout = if exact {
-                Layout::fit_all(&costs, stages, limit)?
+            let full_room = limit
+                .checked_sub(stages.carry_gates().end)
+                .ok_or(Error::GateBoundExceeded { limit })?;
+            let planned = if let Some((prefix_end, quota)) = prefix.filter(|&(_, quota)| quota > 0)
+            {
+                // Replan with the capacities suggested by actual stage reads.
+                // Fresh traces of pages that need the extra room must all fit
+                // on the earlier terminal. The final export always stays full.
+                let extra = own_start - prefix_end;
+                let mut capacities = vec![full_room + extra; pages];
+                capacities[pages - 1] = full_room;
+                let mut result = None;
+                for _ in 0..4 {
+                    let Ok(layout) = Layout::fit_all(&costs, stages, limit + extra, &capacities)
+                    else {
+                        break;
+                    };
+                    let plan = arrange(&recording, &placement, stages, layout, None)?;
+                    let eligible = prefix_candidates(&plan.1, prefix_end);
+                    let needed = plan.1.pages.iter().filter(|p| p.gates > full_room).count();
+                    if eligible.len() >= quota
+                        && needed <= quota
+                        && eligible
+                            .iter()
+                            .take(needed)
+                            .all(|&i| plan.1.pages[i].gates > full_room)
+                        && plan.1.slots <= stages.carry
+                    {
+                        result = Some(plan);
+                        break;
+                    }
+                    let mut next = vec![full_room; pages];
+                    for &i in eligible.iter().take(quota) {
+                        next[i] += extra;
+                    }
+                    if next == capacities {
+                        break;
+                    }
+                    capacities = next;
+                }
+                match result {
+                    Some(plan) => plan,
+                    None => {
+                        let layout = Layout::fit_all(&costs, stages, limit, &[])?;
+                        let plan = arrange(&recording, &placement, stages, layout, None)?;
+                        let eligible = prefix_candidates(&plan.1, prefix_end).len();
+                        if eligible < quota {
+                            return refuse(format!(
+                                "only {eligible} of {quota} pages can use the earlier terminal"
+                            ));
+                        }
+                        plan
+                    }
+                }
             } else {
-                Layout::fit(&costs, recording.num_gates, stages, limit)?
+                let layout = if exact {
+                    Layout::fit_all(&costs, stages, limit, &[])?
+                } else {
+                    Layout::fit(&costs, recording.num_gates, stages, limit)?
+                };
+                arrange(&recording, &placement, stages, layout, None)?
             };
-            let planned = arrange(&recording, &placement, stages, layout, None)?;
             let slots = planned.1.slots;
             // An over-capacity placement contributes only its slot count.
             Ok((slots, (slots <= stages.carry).then_some(planned)))
@@ -1754,15 +1841,22 @@ mod free_cut_tests {
                 carry: 6,
                 pages,
             };
-            for room in 1..=12 {
+            for capacities in (1..=12).flat_map(|room| {
+                [
+                    vec![room; pages],
+                    (0..pages).map(|i| (room + i) % 12 + 1).collect(),
+                ]
+            }) {
                 let best = (0u32..1 << (last - 1))
                     .filter(|mask| mask.count_ones() as usize + 1 == pages)
                     .filter_map(|mask| {
+                        let mut rooms = capacities.iter();
                         let mut start = 0;
                         let mut cost = 0;
                         for end in 1..=last {
                             if end == last || mask & (1 << (end - 1)) != 0 {
-                                if costs.places[end] - costs.places[start] > room {
+                                if costs.places[end] - costs.places[start] > *rooms.next().unwrap()
+                                {
                                     return None;
                                 }
                                 cost += costs.cost(start, end);
@@ -1772,30 +1866,32 @@ mod free_cut_tests {
                         Some(cost)
                     })
                     .min();
-                let found = Layout::fit_all(&costs, &stages, stages.carry_gates().end + room)
-                    .ok()
-                    .map(|layout| {
-                        let mut starts: Vec<_> = layout
-                            .starts
-                            .iter()
-                            .map(|start| {
-                                costs
-                                    .places
-                                    .binary_search(&(start - layout.own_start))
-                                    .unwrap()
-                            })
-                            .collect();
-                        starts.push(last);
-                        starts
-                            .windows(2)
-                            .map(|w| {
-                                assert!(w[0] < w[1]);
-                                assert!(costs.places[w[1]] - costs.places[w[0]] <= room);
-                                costs.cost(w[0], w[1])
-                            })
-                            .sum()
-                    });
-                assert_eq!(found, best, "{pages} pages with room for {room}");
+                let found =
+                    Layout::fit_all(&costs, &stages, stages.carry_gates().end + 12, &capacities)
+                        .ok()
+                        .map(|layout| {
+                            let mut starts: Vec<_> = layout
+                                .starts
+                                .iter()
+                                .map(|start| {
+                                    costs
+                                        .places
+                                        .binary_search(&(start - layout.own_start))
+                                        .unwrap()
+                                })
+                                .collect();
+                            starts.push(last);
+                            starts
+                                .windows(2)
+                                .zip(&capacities)
+                                .map(|(w, &room)| {
+                                    assert!(w[0] < w[1]);
+                                    assert!(costs.places[w[1]] - costs.places[w[0]] <= room);
+                                    costs.cost(w[0], w[1])
+                                })
+                                .sum()
+                        });
+                assert_eq!(found, best, "{pages} pages with capacities {capacities:?}");
             }
         }
     }

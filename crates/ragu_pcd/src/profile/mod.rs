@@ -336,6 +336,9 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// starts from one arithmetic program per field. These counts determine
     /// the child proof dimensions before either program is recorded.
     const FOLD_PAGES: Option<[usize; 2]> = None;
+    /// How many intermediate nested pages the census assigns to the bridge
+    /// preamble terminal. Their shorter stage prefix is checked at setup.
+    const NESTED_PREFIX_PAGES: usize = 0;
     /// Shared carry capacity on each side of a single-program fold.
     const FOLD_CARRY: [usize; 2] = [512, 512];
 
@@ -928,6 +931,9 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
         if let Some([native, nested]) = Self::FOLD_PAGES
             && (native <= Self::NATIVE_FOLD_ENDS.len()
                 || nested <= Self::NESTED_FOLD_ENDS.len()
+                || Self::NESTED_PREFIX_PAGES > nested - Self::NESTED_FOLD_ENDS.len()
+                || Self::NATIVE_FOLD_ENDS != [10]
+                || Self::NESTED_FOLD_ENDS != [2]
                 || Self::PAGE_COUNTS != PageCounts::WHOLE)
         {
             return Err(ragu_core::Error::Initialization(
@@ -1779,6 +1785,7 @@ pub struct Standard;
 
 impl Profile for Standard {
     const FOLD_PAGES: Option<[usize; 2]> = Some([13, 11]);
+    const NESTED_PREFIX_PAGES: usize = 4;
     const FOLD_CARRY: [usize; 2] = [512, 128];
     const NAME: &'static str = "standard";
     const BUILT_IN: Option<BuiltIn> = Some(BuiltIn(TypeId::of::<Self>));

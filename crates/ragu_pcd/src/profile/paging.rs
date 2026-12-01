@@ -31,12 +31,12 @@
 //! cuts each circuit with fewer pages until it no longer cuts, and reports
 //! the fewest that do and the values they carry.
 //!
-//! The wallet fold at widths 4 and 50 replays pinned atom intervals on the
-//! two shared source recordings. Each cut includes its terminal commitment
-//! and public target. Registration checks those against the actual input
-//! declarations, claim loads and emitted equations. The prover reuses the
-//! compiled programs. Custom profiles that request multiple pages for one
-//! constituent use their page and carry counts with the circuit pager.
+//! Standard and Aggregator record one native and one nested fold. The
+//! profile supplies the proof dimensions and carry capacity. Registration
+//! chooses routine-preserving cuts over the entire program and checks each
+//! physical page against the source. Nested intermediate pages that only
+//! read through the bridge preamble may end there. The prover replays the
+//! selected programs and the recursive claims load their corresponding stages.
 //!
 //! A profile may also prove a circuit of its own extension in pages
 //! ([`ExtensionPages`]), as the aggregator does each side of its
@@ -1013,7 +1013,7 @@ impl<F: Field> Default for Plans<F> {
 
 impl<F: Field> Plans<F> {
     /// Replay the program through the very plan used to register its pages.
-    pub(crate) fn prove_monolith<'a, R: Rank, S: Pageable<F, R>>(
+    pub(crate) fn prove_monolith<'a, R: Rank, S: Pageable<F, R>, Prefix: Stage<F, R>>(
         &self,
         source: MultiStage<F, R, S>,
         registry: &Registry<'_, F, R>,
@@ -1038,7 +1038,7 @@ impl<F: Field> Plans<F> {
         let mut polys = Vec::with_capacity(pages.layout().num_pages());
         for (index, values) in captured.pages.iter().enumerate() {
             let trace = match &self.host {
-                Some(host) => host.trace_page::<R, S>(index, values)?,
+                Some(host) => host.trace_page::<R, S, Prefix>(index, &captured.pages)?,
                 None => pages.trace_page(index, values)?,
             };
             polys.push(registry.assemble(&trace, CircuitIndex::new(index), &mut *rng)?);
@@ -1054,7 +1054,10 @@ impl<F: Field> Plans<F> {
 
     #[cfg(feature = "test-utils")]
     pub(crate) fn monolithic_report(&self) -> Option<&ragu_circuits::paging::PagingReport> {
-        self.monolithic.as_ref().map(Planned::report)
+        self.host
+            .as_ref()
+            .map(|h| h.report())
+            .or_else(|| self.monolithic.as_ref().map(Planned::report))
     }
     #[cfg(feature = "test-utils")]
     pub(crate) fn assignments(&self) -> Vec<&ragu_circuits::paging::composition::PageAssignment> {
@@ -1255,16 +1258,25 @@ impl<'params, F: Field, R: Rank> ExtensionPages<'params, F, R> {
 }
 
 impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
-    pub(crate) fn register_hosted<S: Pageable<F, R> + 'params, Host: Stage<F, R>>(
+    pub(crate) fn register_hosted<
+        S: Pageable<F, R> + 'params,
+        Host: Stage<F, R>,
+        Prefix: Stage<F, R> + 'params,
+    >(
         &mut self,
         registry: RegistryBuilder<'params, F, R>,
         source: MultiStage<F, R, S>,
         count: usize,
+        short: usize,
+        prefix: ragu_circuits::paging::Ancestor<F, R, S::Last, Prefix>,
+        host: ragu_circuits::paging::Ancestor<F, R, Prefix, Host>,
     ) -> Result<RegistryBuilder<'params, F, R>>
     where
         S::Last: 'params,
     {
-        let (registry, logical, host) = Pages::register_with_host::<Host>(source, count, registry)?;
+        let (registry, logical, host) = Pages::register_with_prefix::<Host, Prefix>(
+            source, count, short, prefix, host, registry,
+        )?;
         self.plans.monolithic = Some(logical);
         self.plans.host = Some(host);
         Ok(registry)
@@ -2004,10 +2016,7 @@ pub fn monolithic_fold_census<
     nested::fold::check(&nested)?;
     Ok([
         measure_native_fold::<_, R, _, C::Profile>(native, counts[0])?.1,
-        measure_nested_fold::<_, R, _, nested::PointsStage<C::HostCurve, C::Profile>>(
-            nested, counts[1],
-        )?
-        .1,
+        measure_nested_fold::<C, R, _>(nested, counts[1])?.1,
     ])
 }
 
@@ -2046,17 +2055,28 @@ fn measure_native_fold<F: Field, R: Rank, S: Pageable<F, R>, P: Profile>(
 }
 
 #[cfg(feature = "test-utils")]
-fn measure_nested_fold<F: Field, R: Rank, S: Pageable<F, R>, Host: Stage<F, R>>(
-    source: MultiStage<F, R, S>,
+fn measure_nested_fold<C: super::ProfiledCycle, R: Rank, Carry: Len>(
+    source: MultiStage<
+        C::ScalarField,
+        R,
+        nested::fold::Relation<C::HostCurve, R, C::Profile, Carry>,
+    >,
     count: usize,
 ) -> Result<MeasuredFold> {
-    use ragu_circuits::staging::StageExt;
-    let (registry, plan, _) =
-        Pages::register_with_host::<Host>(source, count, RegistryBuilder::new())?;
+    let (registry, plan, host) =
+        Pages::register_with_prefix::<nested::PointsStage<C::HostCurve, C::Profile>, _>(
+            source,
+            count,
+            C::Profile::NESTED_PREFIX_PAGES,
+            nested::fold::preamble_path::<C::HostCurve, R, C::Profile>(),
+            ragu_circuits::paging::Ancestor::here().parent(),
+            RegistryBuilder::new(),
+        )?;
     let mut layout = plan.layout().clone();
-    layout.carry = Host::skip_gates()..Host::skip_gates() + Host::num_gates();
+    layout.carry = host.carry_gates();
     layout.limit = R::blind_gate();
-    registered_fold(registry, plan, layout)
+    let (layout, _, digest) = registered_fold(registry, plan, layout)?;
+    Ok((layout, host.report().clone(), digest))
 }
 
 #[cfg(feature = "test-utils")]
@@ -2132,7 +2152,7 @@ fn nested_fold_size<C: super::ProfiledCycle, R: Rank>(
         count,
         solve,
         source,
-        measure_nested_fold::<_, R, _, nested::PointsStage<C::HostCurve, C::Profile>>,
+        measure_nested_fold::<C, R, _>,
     )
 }
 

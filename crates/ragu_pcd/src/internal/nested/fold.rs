@@ -108,6 +108,26 @@ where
     Ok(())
 }
 
+/// The shorter terminal the pager may choose for a nested intermediate
+/// page. Following the declared parents also proves which stage supplies
+/// the associated sum of stage polynomials in the recursive verifier.
+pub(crate) fn preamble_path<C: Affine, R: Rank, P: Profile>() -> ragu_circuits::paging::Ancestor<
+    C::Base,
+    R,
+    stages::challenges::Stage<C, R, P>,
+    stages::preamble::Stage<C, R, P>,
+> {
+    ragu_circuits::paging::Ancestor::here()
+        .parent()
+        .parent()
+        .parent()
+        .parent()
+        .parent()
+        .parent()
+        .parent()
+        .parent()
+}
+
 /// The full nested fold, over one set of protocol inputs and one public
 /// instance. Only the recorded arithmetic and its data dependencies determine
 /// where a physical page can end.

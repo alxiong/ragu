@@ -176,9 +176,17 @@ where
                 }
             }
             EndoscalingStep(step) if P::FOLD_PAGES.is_some() => {
+                // Endoscalar, bridge hash, carry host and bridge preamble
+                // form the complete earlier prefix, in polynomial order.
+                let count = if (step as usize) < P::NESTED_PREFIX_PAGES {
+                    4
+                } else {
+                    RxIndex::STAGES.len()
+                };
                 for rxs in per_proof(
                     source,
-                    once(RxIndex::EndoscalingStep(step)).chain(RxIndex::STAGES),
+                    once(RxIndex::EndoscalingStep(step))
+                        .chain(RxIndex::STAGES[..count].iter().copied()),
                 ) {
                     processor.internal_circuit_claim(id, rxs.into_iter());
                 }
@@ -255,6 +263,21 @@ where
             }
             // The final mask of the steps' last stage, over the steps: a
             // paged step is under its pages' mask instead.
+            PointsFinalStaged | ChallengeFinalStaged if P::FOLD_PAGES.is_some() => {
+                let steps = super::NumSteps::<P>::len();
+                let short = P::NESTED_PREFIX_PAGES;
+                let range = if id == PointsFinalStaged {
+                    0..short
+                } else {
+                    short..steps
+                };
+                let rxs = range.flat_map(|i| source.rx(Rx(RxIndex::EndoscalingStep(i as u32))));
+                let exports = P::NESTED_FOLD_ENDS
+                    .iter()
+                    .filter(|_| id == ChallengeFinalStaged)
+                    .flat_map(|&end| source.rx(Rx(RxIndex::INSTANCE[usize::from(end) - 1])));
+                processor.mask_claim(id, rxs.chain(exports))?;
+            }
             PointsFinalStaged => {
                 let num_steps = super::NumSteps::<P>::len();
                 let final_rxs = (0..num_steps as u32)

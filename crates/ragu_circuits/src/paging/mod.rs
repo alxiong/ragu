@@ -233,7 +233,7 @@ pub mod availability;
 mod check;
 pub mod composition;
 mod host;
-pub use host::Hosted;
+pub use host::{Ancestor, Hosted};
 mod page;
 mod pager;
 mod record;
@@ -502,6 +502,8 @@ impl Layout {
 /// One page of a [`PagingReport`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PageReport {
+    /// Physical gates reserved before this page’s arithmetic, including SYSTEM and carries.
+    pub reserved_gates: usize,
     /// The circuit's own gates on the page.
     pub gates: usize,
     /// The constraints homed on the page, the public output's wires
@@ -536,7 +538,7 @@ pub struct PagingReport {
     /// The carry slots: the distinct linear combinations of one page's
     /// wires a constraint homed elsewhere names, up to scaling.
     pub slots: usize,
-    /// For each boundary between two pages, the distinct carried wires of
+    /// For each cut in source placement order, the distinct carried wires of
     /// the circuit's own that are allocated before it and named after it.
     pub cuts: Vec<usize>,
 }

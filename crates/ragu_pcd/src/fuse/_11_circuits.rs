@@ -108,7 +108,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
                 self.params,
                 total_circuit_counts::<C::Profile>(self.num_application_steps).1,
             ));
-            let (mut rxs, carry, public) = self.native_plans.prove_monolith(
+            let (mut rxs, carry, public) = self.native_plans.prove_monolith::<_, _, ()>(
                 relation,
                 &self.native_registry,
                 || native::fold::Witness {
@@ -377,7 +377,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
                 C::Profile,
                 crate::profile::paging::CarrySlots<C::Profile, 1>,
             >::new());
-            let (mut rxs, carry, public) = self.nested_plans.prove_monolith(
+            let (mut rxs, carry, public) = self.nested_plans.prove_monolith::<_,_,nested::stages::preamble::Stage<C::HostCurve,R,C::Profile>>(
                 relation,
                 &self.nested_registry,
                 || witness(instance.clone()),
