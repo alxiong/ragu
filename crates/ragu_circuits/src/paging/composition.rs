@@ -28,8 +28,9 @@ use crate::{
 };
 
 mod packing;
-pub use super::page::capture_section;
 pub use packing::{PackedPage, PageAssignment, PortLayout};
+
+pub use super::page::capture_section;
 
 struct Input {
     role: StageId,

@@ -707,7 +707,7 @@ mod native {
         pub proof: &'rx Proof<C, R>,
     }
 
-    impl<'rx, C: Cycle, R: Rank> Source for SingleProofSource<'rx, C, R> {
+    impl<'rx, C: crate::profile::ProfiledCycle, R: Rank> Source for SingleProofSource<'rx, C, R> {
         type RxComponent = RxComponent;
         type Rx = &'rx sparse::Polynomial<C::CircuitField, R>;
         type AppCircuitId = CircuitIndex;
@@ -742,7 +742,7 @@ mod nested {
         pub proof: &'rx Proof<C, R>,
     }
 
-    impl<'rx, C: Cycle, R: Rank> Source for SingleProofSource<'rx, C, R> {
+    impl<'rx, C: crate::profile::ProfiledCycle, R: Rank> Source for SingleProofSource<'rx, C, R> {
         type RxComponent = RxComponent;
         type Rx = &'rx sparse::Polynomial<C::ScalarField, R>;
         type AppCircuitId = ();

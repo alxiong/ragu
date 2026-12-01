@@ -90,13 +90,7 @@ impl<'a> Parts<'a> {
             native_registry_xy_poly,
             native_eval_rx,
             native_p_poly,
-            native_hashes_1_rx,
-            native_hashes_2_rx,
-            native_collapse_rx,
-            native_compute_v_rx,
-            native_bind_challenges_rxs,
-            native_bind_beta_rx,
-            native_bind_endoscalar_rx,
+            native_fold_rxs,
             native_endoscaling_step_rxs,
             native_extension_circuit_rxs,
             native_extension_stage_rxs,
@@ -127,8 +121,7 @@ impl<'a> Parts<'a> {
             nested_registry_xy_poly,
             nested_p_poly,
             nested_challenges_rx,
-            nested_collapse_rx,
-            nested_compute_v_rx,
+            nested_fold_rxs,
             nested_endoscaling_step_commitments,
             nested_extension_circuit_commitments,
             nested_extension_stage_commitments,
@@ -139,8 +132,7 @@ impl<'a> Parts<'a> {
             nested_registry_xy_commitment,
             nested_p_commitment,
             nested_challenges_commitment,
-            nested_collapse_commitment,
-            nested_compute_v_commitment,
+            nested_fold_commitments,
             w,
             y,
             z,
@@ -159,13 +151,7 @@ impl<'a> Parts<'a> {
             native_registry_xy_commitment,
             native_eval_commitment,
             native_p_commitment,
-            native_hashes_1_commitment,
-            native_hashes_2_commitment,
-            native_collapse_commitment,
-            native_compute_v_commitment,
-            native_bind_challenges_commitments,
-            native_bind_beta_commitment,
-            native_bind_endoscalar_commitment,
+            native_fold_commitments,
             native_endoscaling_step_commitments,
             native_extension_circuit_commitments,
             native_extension_stage_commitments,
@@ -221,16 +207,6 @@ impl<'a> Parts<'a> {
             ("native_registry_xy_poly", Shown, native_registry_xy_poly),
             ("native_eval_rx", Blinded, native_eval_rx),
             ("native_p_poly", Dense, native_p_poly),
-            ("native_hashes_1_rx", Blinded, native_hashes_1_rx),
-            ("native_hashes_2_rx", Blinded, native_hashes_2_rx),
-            ("native_collapse_rx", Blinded, native_collapse_rx),
-            ("native_compute_v_rx", Blinded, native_compute_v_rx),
-            ("native_bind_beta_rx", Blinded, native_bind_beta_rx),
-            (
-                "native_bind_endoscalar_rx",
-                Blinded,
-                native_bind_endoscalar_rx,
-            ),
             (
                 "native_points_binding_rx",
                 Blinded,
@@ -251,9 +227,9 @@ impl<'a> Parts<'a> {
             ("native_points_walk_rx", Blinded, native_points_walk_rx),
         ]);
         native.extend(
-            native_bind_challenges_rxs
+            native_fold_rxs
                 .iter()
-                .map(|rx| ("native_bind_challenges_rxs", Blinded, rx)),
+                .map(|rx| ("native_fold_rxs", Blinded, rx)),
         );
         native.extend(
             native_endoscaling_step_rxs
@@ -288,9 +264,12 @@ impl<'a> Parts<'a> {
             ("nested_p_poly", Dense, nested_p_poly),
             // The lifts of the challenges, with no alpha.
             ("nested_challenges_rx", Shown, nested_challenges_rx),
-            ("nested_collapse_rx", Blinded, nested_collapse_rx),
-            ("nested_compute_v_rx", Blinded, nested_compute_v_rx),
         ]);
+        nested.extend(
+            nested_fold_rxs
+                .iter()
+                .map(|rx| ("nested_fold_rxs", Blinded, rx)),
+        );
         nested.extend(
             nested_endoscaling_step_rxs
                 .iter()
@@ -307,12 +286,6 @@ impl<'a> Parts<'a> {
             native_registry_xy_commitment.0,
             native_eval_commitment.0,
             native_p_commitment.0,
-            native_hashes_1_commitment.0,
-            native_hashes_2_commitment.0,
-            native_collapse_commitment.0,
-            native_compute_v_commitment.0,
-            native_bind_beta_commitment.0,
-            native_bind_endoscalar_commitment.0,
             native_points_binding_commitment.0,
             native_points_preamble_commitment.0,
             native_points_registry_wx_commitment.0,
@@ -320,7 +293,7 @@ impl<'a> Parts<'a> {
             native_points_f_commitment.0,
             native_points_walk_commitment.0,
         ]);
-        host.extend(native_bind_challenges_commitments.iter().map(|c| c.0));
+        host.extend(native_fold_commitments.iter().map(|c| c.0));
         host.extend(native_endoscaling_step_commitments.iter().map(|c| c.0));
 
         let mut nested_points = Vec::from([
@@ -331,8 +304,6 @@ impl<'a> Parts<'a> {
             nested_registry_xy_commitment.0,
             nested_p_commitment.0,
             nested_challenges_commitment.0,
-            nested_collapse_commitment.0,
-            nested_compute_v_commitment.0,
             *bridge_preamble_commitment,
             *bridge_s_prime_commitment,
             *bridge_inner_error_commitment,
@@ -342,6 +313,7 @@ impl<'a> Parts<'a> {
             *bridge_eval_commitment,
             bridge_ab_commitment.0,
         ]);
+        nested_points.extend(nested_fold_commitments.iter().map(|c| c.0));
         nested_points.extend(nested_endoscaling_step_commitments.iter().map(|c| c.0));
 
         Parts {

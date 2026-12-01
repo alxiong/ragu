@@ -1,15 +1,14 @@
 //! Nested fold relation over the scalar field. The walk, quotient fold
 //! and evaluation use the same committed stage cells throughout.
 
-use super::{EndoscalingStep, NumSteps, RxIndex, binding, circuits};
-use crate::profile::{ProfiledCycle, paging::Fold};
 use core::any::TypeId;
+
 use ragu_circuits::{polynomials::Rank, staging::MultiStage};
 use ragu_core::Result;
 use ragu_primitives::vec::Len;
 
-use super::{PointsStage, stages};
-use crate::profile::paging;
+use super::{EndoscalingStep, NumSteps, PointsStage, RxIndex, binding, circuits, stages};
+use crate::profile::{ProfiledCycle, paging, paging::Fold};
 pub(crate) fn record<'a, 'params, C: ProfiledCycle, R: Rank>(
     pages: &'a mut paging::Registrar<'params, C::ScalarField, R>,
     selection: paging::Selection,

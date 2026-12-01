@@ -182,6 +182,20 @@ pub enum NativeRx {
 }
 
 impl NativeRx {
+    pub(crate) fn scalar_position<P: Profile>(self) -> usize {
+        let source = match self {
+            Self::Hashes1 => 0,
+            Self::Hashes2 => 1,
+            Self::Collapse => 2,
+            Self::ComputeV => 3,
+            Self::BindChallenges(k) => 4 + k as usize,
+            Self::BindBeta => 8,
+            Self::BindEndoscalar => 9,
+            _ => unreachable!("expected a scalar fold operation"),
+        };
+        P::NATIVE_FOLD_ENDS.partition_point(|&end| usize::from(end) <= source)
+    }
+
     /// The number of native rx polynomial components in the standard
     /// profile.
     pub const NUM: usize = crate::internal::native::RxIndex::NUM;
@@ -675,7 +689,7 @@ fn monomial<F: Field, R: Rank>(coeff: usize, delta: F) -> Option<sparse::Polynom
     Some(sparse::Polynomial::from_coeffs(coeffs))
 }
 
-impl<C: Cycle, R: Rank> Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> Proof<C, R> {
     /// Apply a [`Corruption`] to this proof, reporting which verifiers are
     /// obliged to reject afterwards.
     #[doc(hidden)]
@@ -910,6 +924,15 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
 }
 
 impl NestedRx {
+    pub(crate) fn scalar_position<P: Profile>(self) -> usize {
+        let source = match self {
+            Self::Collapse => 0,
+            Self::ComputeV => 1,
+            _ => unreachable!("expected a scalar fold operation"),
+        };
+        P::NESTED_FOLD_ENDS.partition_point(|&end| usize::from(end) <= source)
+    }
+
     /// The number of nested rx components in the standard profile.
     pub const NUM: usize = crate::internal::nested::RxIndex::NUM;
 

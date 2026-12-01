@@ -255,7 +255,9 @@ where
                 processor.mask_claim(id, final_rxs)?;
             }
             ChallengeFinalStaged => {
-                let final_rxs = RxIndex::INSTANCE.iter().flat_map(|&own| source.rx(Rx(own)));
+                let final_rxs = P::NESTED_FOLD_ENDS
+                    .iter()
+                    .flat_map(|&end| source.rx(Rx(RxIndex::INSTANCE[usize::from(end) - 1])));
                 processor.mask_claim(id, final_rxs)?;
             }
             // Every other entry is a stage's mask, over the stage's rx.

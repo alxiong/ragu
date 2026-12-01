@@ -11,18 +11,14 @@ use ragu_core::{
     gadgets::{Bound, Gadget, Kind},
     maybe::Maybe,
 };
-use ragu_primitives::{
-    Element, Point,
-    io::Write,
-    vec::{ConstLen, FixedVec},
-};
+use ragu_primitives::{Element, Point, io::Write, vec::FixedVec};
 use udon::curve::EndomorphismAffine as Affine;
 
 use crate::{
     Proof,
     internal::{
         native::{
-            self, NUM_BINDERS, RxIndex,
+            self, RxIndex,
             online::{self, NUM_ONLINE_FP_POLYS},
         },
         nested::{PointsStage, unified},
@@ -61,20 +57,8 @@ pub struct ChildWitness<C: Affine, P: Profile> {
     // The `_10_p` accumulation order is `RxIndex::all`'s, which the `Index`
     // impl on `ChildOutput` reads the fields in; the field order itself is
     // not load-bearing.
-    /// Commitment from the child's first hashes circuit.
-    pub hashes_1: C,
-    /// Commitment from the child's second hashes circuit.
-    pub hashes_2: C,
-    /// Commitment from the child's collapse circuit.
-    pub collapse: C,
-    /// Commitment from the child's compute_v circuit.
-    pub compute_v: C,
-    /// Commitments from the child's nested challenge binding circuits.
-    pub bind_challenges: [C; NUM_BINDERS],
-    /// Commitment from the child's nested beta binding circuit.
-    pub bind_beta: C,
-    /// Commitment from the child's endoscalar binding circuit.
-    pub bind_endoscalar: C,
+    /// Commitments of the child's physical native scalar pages.
+    pub scalar_pages: FixedVec<C, native::ScalarPages<P>>,
     /// Commitments from the child's native endoscaling steps.
     pub endoscaling_steps: FixedVec<C, native::NumSteps<P>>,
     /// Commitments from the circuits of the child's native extension.
@@ -156,15 +140,11 @@ impl<C: Affine, P: Profile> ChildWitness<C, P> {
         use crate::internal::native::RxComponent;
         let instance = proof.nested_instance()?;
         Ok(Self {
-            hashes_1: proof.native_rx_commitment(RxIndex::Hashes1),
-            hashes_2: proof.native_rx_commitment(RxIndex::Hashes2),
-            collapse: proof.native_rx_commitment(RxIndex::Collapse),
-            compute_v: proof.native_rx_commitment(RxIndex::ComputeV),
-            bind_challenges: core::array::from_fn(|k| {
-                proof.native_rx_commitment(RxIndex::BindChallenges(k as u32))
+            scalar_pages: FixedVec::from_fn(|i| {
+                proof.native_rx_commitment(
+                    RxIndex::SOURCE_SCALARS[usize::from(P::NATIVE_FOLD_ENDS[i]) - 1],
+                )
             }),
-            bind_beta: proof.native_rx_commitment(RxIndex::BindBeta),
-            bind_endoscalar: proof.native_rx_commitment(RxIndex::BindEndoscalar),
             endoscaling_steps: FixedVec::from_fn(|step| {
                 proof.native_rx_commitment(RxIndex::EndoscalingStep(step as u32))
             }),
@@ -246,26 +226,7 @@ pub struct ChildOutput<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> 
     // accumulation order; the field order itself is not load-bearing.
     /// Point commitment from the child's first hashes circuit.
     #[ragu(gadget)]
-    pub hashes_1: Point<'dr, D, C>,
-    /// Point commitment from the child's second hashes circuit.
-    #[ragu(gadget)]
-    pub hashes_2: Point<'dr, D, C>,
-    /// Point commitment from the child's collapse circuit.
-    #[ragu(gadget)]
-    pub collapse: Point<'dr, D, C>,
-    /// Point commitment from the child's compute_v circuit.
-    #[ragu(gadget)]
-    pub compute_v: Point<'dr, D, C>,
-    /// Point commitments from the child's nested challenge binding circuits.
-    #[ragu(gadget)]
-    pub bind_challenges: FixedVec<Point<'dr, D, C>, ConstLen<NUM_BINDERS>>,
-    /// Point commitment from the child's nested beta binding circuit.
-    #[ragu(gadget)]
-    pub bind_beta: Point<'dr, D, C>,
-    /// Point commitment from the child's endoscalar binding circuit.
-    #[ragu(gadget)]
-    pub bind_endoscalar: Point<'dr, D, C>,
-    /// Point commitments from the child's native endoscaling steps.
+    pub scalar_pages: FixedVec<Point<'dr, D, C>, native::ScalarPages<P>>,
     #[ragu(gadget)]
     pub endoscaling_steps: FixedVec<Point<'dr, D, C>, native::NumSteps<P>>,
     /// Point commitments from the circuits of the child's native extension.
@@ -402,13 +363,8 @@ impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> core::ops::Index<R
     fn index(&self, idx: RxIndex) -> &Point<'dr, D, C> {
         use RxIndex::*;
         match idx {
-            Hashes1 => &self.hashes_1,
-            Hashes2 => &self.hashes_2,
-            Collapse => &self.collapse,
-            ComputeV => &self.compute_v,
-            BindChallenges(k) => &self.bind_challenges[k as usize],
-            BindBeta => &self.bind_beta,
-            BindEndoscalar => &self.bind_endoscalar,
+            Hashes1 | Hashes2 | Collapse | ComputeV | BindChallenges(_) | BindBeta
+            | BindEndoscalar => &self.scalar_pages[idx.position::<P>()],
             EndoscalingStep(step) => &self.endoscaling_steps[step as usize],
             ExtensionCircuit(k) => &self.extension_circuits[k as usize],
             ExtensionStage(k) => &self.extension_stages[k as usize],
@@ -433,15 +389,9 @@ impl<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> ChildOutput<'dr, D
             online_points: FixedVec::try_from_fn(|i| {
                 Point::alloc(dr, witness.as_ref().map(|w| w.online_points[i]))
             })?,
-            hashes_1: Point::alloc(dr, witness.as_ref().map(|w| w.hashes_1))?,
-            hashes_2: Point::alloc(dr, witness.as_ref().map(|w| w.hashes_2))?,
-            collapse: Point::alloc(dr, witness.as_ref().map(|w| w.collapse))?,
-            compute_v: Point::alloc(dr, witness.as_ref().map(|w| w.compute_v))?,
-            bind_challenges: FixedVec::try_from_fn(|k| {
-                Point::alloc(dr, witness.as_ref().map(|w| w.bind_challenges[k]))
+            scalar_pages: FixedVec::try_from_fn(|i| {
+                Point::alloc(dr, witness.as_ref().map(|w| w.scalar_pages[i]))
             })?,
-            bind_beta: Point::alloc(dr, witness.as_ref().map(|w| w.bind_beta))?,
-            bind_endoscalar: Point::alloc(dr, witness.as_ref().map(|w| w.bind_endoscalar))?,
             endoscaling_steps: FixedVec::try_from_fn(|step| {
                 Point::alloc(dr, witness.as_ref().map(|w| w.endoscaling_steps[step]))
             })?,

@@ -92,44 +92,44 @@ fn check_shapes<C: IpaCycle + ProfiledCycle, R: Rank>(app: &Application<'_, C, R
     check_pair!(
         native_extension_circuit_rxs,
         native_extension_circuit_commitments,
-        honest.proof().native_hashes_1_rx,
-        honest.proof().native_hashes_1_commitment
+        honest.proof().native_fold_rxs[0],
+        honest.proof().native_fold_commitments[0]
     );
     check_pair!(
         native_extension_stage_rxs,
         native_extension_stage_commitments,
-        honest.proof().native_hashes_1_rx,
-        honest.proof().native_hashes_1_commitment
+        honest.proof().native_fold_rxs[0],
+        honest.proof().native_fold_commitments[0]
     );
     check_pair!(
         nested_extension_circuit_rxs,
         nested_extension_circuit_commitments,
-        honest.proof().nested_collapse_rx,
-        honest.proof().nested_collapse_commitment
+        honest.proof().nested_fold_rxs[0],
+        honest.proof().nested_fold_commitments[0]
     );
     check_pair!(
         nested_extension_stage_rxs,
         nested_extension_stage_commitments,
-        honest.proof().nested_collapse_rx,
-        honest.proof().nested_collapse_commitment
+        honest.proof().nested_fold_rxs[0],
+        honest.proof().nested_fold_commitments[0]
     );
     check_pair!(
         native_endoscaling_step_rxs,
         native_endoscaling_step_commitments,
-        honest.proof().native_hashes_1_rx,
-        honest.proof().native_hashes_1_commitment
+        honest.proof().native_fold_rxs[0],
+        honest.proof().native_fold_commitments[0]
     );
     check_pair!(
         nested_endoscaling_step_rxs,
         nested_endoscaling_step_commitments,
-        honest.proof().nested_collapse_rx,
-        honest.proof().nested_collapse_commitment
+        honest.proof().nested_fold_rxs[0],
+        honest.proof().nested_fold_commitments[0]
     );
     check_pair!(
-        native_bind_challenges_rxs,
-        native_bind_challenges_commitments,
-        honest.proof().native_hashes_1_rx,
-        honest.proof().native_hashes_1_commitment
+        native_fold_rxs,
+        native_fold_commitments,
+        honest.proof().native_fold_rxs[0],
+        honest.proof().native_fold_commitments[0]
     );
 }
 

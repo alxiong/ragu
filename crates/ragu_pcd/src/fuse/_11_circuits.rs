@@ -4,8 +4,6 @@
 //! witnesses the earlier phases saved, assembles their rx polynomials, and
 //! sets them on the [`ProofBuilder`] together with the profile's extension.
 
-use alloc::vec::Vec;
-
 use ragu_circuits::{polynomials::Rank, staging::MultiStage};
 use ragu_core::{Error, Result};
 use ragu_primitives::Uendo;
@@ -81,7 +79,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         // Every circuit is traced through the pager, which traces it whole
         // or, for a profile that pages it, once for each of its pages.
         let mut pages = builder.take_native_pages(&self.native_plans);
-        let (hashes_1_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::hashes_1::Circuit::<
                 C,
                 R,
@@ -100,7 +98,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &mut *rng,
         )?;
 
-        let (hashes_2_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::hashes_2::Circuit::<
                 C,
                 R,
@@ -115,7 +113,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &mut *rng,
         )?;
 
-        let (collapse_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::collapse::Circuit::<
                 C,
                 R,
@@ -152,7 +150,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             rng,
         )?;
 
-        let (compute_v_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::compute_v::Circuit::<C, R, HEADER_SIZE>::new(),
             &self.native_registry,
             || native::circuits::compute_v::Witness {
@@ -168,10 +166,9 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
 
         // Native circuits binding the nested challenge stage's claimed commitment.
         let mut unified = unified;
-        let mut bind_challenges_rxs = Vec::with_capacity(native::NUM_BINDERS);
         for k in 0..native::NUM_BINDERS {
-            let (rx, updated) = crate::with_binder!(k, C, R, HEADER_SIZE, self.params, |circuit| {
-                pages.prove(
+            let updated = crate::with_binder!(k, C, R, HEADER_SIZE, self.params, |circuit| {
+                pages.scalar(
                     circuit,
                     &self.native_registry,
                     || native::circuits::bind_challenges::Witness {
@@ -184,15 +181,10 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
                 )?
             });
             unified = updated;
-            bind_challenges_rxs.push(rx);
         }
 
-        builder.set_native_hashes_1_rx(hashes_1_rx);
-        builder.set_native_hashes_2_rx(hashes_2_rx);
-        builder.set_native_collapse_rx(collapse_rx);
-
         // Native circuit binding the children's nested beta commitments.
-        let (bind_beta_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(self.params),
             &self.native_registry,
             || native::circuits::bind_beta::Witness {
@@ -205,7 +197,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
 
         // The native walk's inputs: the bits the endoscaling steps walked
         // with are pre_beta's, and the points lie on the curve.
-        let (bind_endoscalar_rx, unified) = pages.prove(
+        let unified = pages.scalar(
             native::circuits::bind_endoscalar::Circuit::<C, R>::new(),
             &self.native_registry,
             || native::circuits::bind_endoscalar::Witness {
@@ -221,11 +213,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         // cover every slot exactly once. Overlap is caught eagerly by finish();
         // missing slots are caught here.
         unified.assert_complete();
-
-        builder.set_native_compute_v_rx(compute_v_rx);
-        builder.set_native_bind_challenges_rxs(bind_challenges_rxs);
-        builder.set_native_bind_beta_rx(bind_beta_rx);
-        builder.set_native_bind_endoscalar_rx(bind_endoscalar_rx);
+        builder.set_native_fold_rxs(pages.take_scalars());
 
         // The profile's extension: its prover fills every circuit's and
         // stage's polynomial over the context the application holds, and the
@@ -348,7 +336,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             challenges: nested_challenges_witness,
         };
 
-        let (collapse_rx, instance) = pages.prove(
+        let instance = pages.scalar(
             MultiStage::new(nested::circuits::collapse::Circuit::<
                 C::HostCurve,
                 R,
@@ -359,7 +347,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &mut *rng,
         )?;
 
-        let (compute_v_rx, instance) = pages.prove(
+        let instance = pages.scalar(
             MultiStage::new(nested::circuits::compute_v::Circuit::<
                 C::HostCurve,
                 R,
@@ -372,9 +360,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
 
         // As for the native instance: every slot covered exactly once.
         instance.assert_complete();
-
-        builder.set_nested_collapse_rx(collapse_rx);
-        builder.set_nested_compute_v_rx(compute_v_rx);
+        builder.set_nested_fold_rxs(pages.take_scalars());
 
         // The profile's extension, as on the native side.
         let extension = crate::profile::nested_extension::<C::Profile>();

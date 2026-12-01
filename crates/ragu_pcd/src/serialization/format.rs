@@ -75,10 +75,10 @@ impl PayloadKind {
         }
     }
 }
-const PROOF_SCHEMA_VERSION: u16 = 5;
-const COMPRESSED_SCHEMA_VERSION: u16 = 5;
+const PROOF_SCHEMA_VERSION: u16 = 6;
+const COMPRESSED_SCHEMA_VERSION: u16 = 6;
 // Matches the verification semantics identified by RAGU_TAG and IPA_TAG.
-const PROTOCOL_VERSION: u16 = 2;
+const PROTOCOL_VERSION: u16 = 3;
 pub(crate) const ENVELOPE_SIZE: usize = 28;
 
 impl<C: ProfiledCycle, R: Rank> Proof<C, R> {

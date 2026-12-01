@@ -2630,7 +2630,6 @@ fn packed_registry_page_enforces_both_sources_and_their_shared_public_column() -
         let [(assignment, page)] = source
             .pack(&[ports(), ports()])?
             .try_into()
-            .ok()
             .expect("one page");
         assert_eq!(assignment.sections, 0..2);
         Ok(page)

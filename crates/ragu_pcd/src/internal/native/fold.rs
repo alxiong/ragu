@@ -2,17 +2,15 @@
 //! the source operation stream. The arithmetic gadgets share canonical
 //! stage inputs and expose the public fields checked by the fold claims.
 
-use super::{NUM_BINDERS, NumSteps, RevdotParameters, circuits, stages};
-use crate::{
-    internal::{deadlines::stage, transcript},
-    profile::{ProfiledCycle, paging::Fold},
-};
 use ragu_circuits::polynomials::Rank;
 use ragu_core::Result;
 use ragu_primitives::vec::Len;
 
-use super::RxIndex;
-use crate::profile::paging;
+use super::{NUM_BINDERS, NumSteps, RevdotParameters, RxIndex, circuits, stages};
+use crate::{
+    internal::{deadlines::stage, transcript},
+    profile::{ProfiledCycle, paging, paging::Fold},
+};
 pub(crate) fn record<'a, 'params, C: ProfiledCycle, R: Rank, const H: usize>(
     pages: &'a mut paging::Registrar<'params, C::CircuitField, R>,
     params: &'params C::Params,

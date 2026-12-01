@@ -51,7 +51,7 @@ fn label(target: Target, child: usize) -> Fp {
     }
 }
 
-fn verify<I: PartialEq, T: PartialEq>(
+fn verify<P: Profile, I: PartialEq, T: PartialEq>(
     pages: &[Circuit],
     claims: &Claims<I, T>,
     mut values: impl Iterator<Item = Fp>,
@@ -68,7 +68,7 @@ fn verify<I: PartialEq, T: PartialEq>(
                         .map(|(child, rx)| (*child, rx))
                         .eq(expected.iter().map(|rx| (proof, rx)))
             });
-            if !valid || values.next() != Some(label(page.target(), proof)) {
+            if !valid || values.next() != Some(label(page.page_target::<P>(), proof)) {
                 return Err(Error::Initialization(
                     alloc::format!("wrong claim or child instance for {page:?}, child {proof}")
                         .into(),
@@ -121,13 +121,13 @@ pub(super) fn native<P: Profile>(pages: &[Circuit]) -> Result<()> {
         ));
     }
     let placements = super::placements::<P>(false);
-    verify(pages, &claims, values, |page| {
+    verify::<P, _, _>(pages, &claims, values, |page| {
         let carry = placements
             .iter()
             .find(|p| p.circuit == page)
             .map(|p| native::RxIndex::ExtensionStage(p.carry));
         let expected = core::iter::once(native::claims::own(page))
-            .chain(native::claims::loaded::<P>(page))
+            .chain(native::claims::physical_reads::<P>(page))
             .chain(carry)
             .map(native::RxComponent::Rx)
             .collect();
@@ -171,7 +171,7 @@ pub(super) fn nested<P: Profile>(pages: &[Circuit]) -> Result<()> {
         ));
     }
     let placements = super::placements::<P>(true);
-    verify(pages, &claims, values, |page| {
+    verify::<P, _, _>(pages, &claims, values, |page| {
         let (own, stages) = nested::claims::pageable(page);
         let carry = placements
             .iter()
@@ -198,21 +198,25 @@ mod tests {
         ]);
         let correct = [0, 1].map(|child| label(Target::Header, child));
         assert!(
-            verify(&[Circuit::Hashes1], &claims, correct.into_iter(), |_| (
-                4,
-                alloc::vec![3, 7]
-            ))
+            verify::<crate::profile::Standard, _, _>(
+                &[Circuit::Hashes1],
+                &claims,
+                correct.into_iter(),
+                |_| (4, alloc::vec![3, 7])
+            )
             .is_err()
         );
         assert!(
-            verify(&[Circuit::Hashes1], &claims, correct.into_iter(), |_| (
-                4,
-                alloc::vec![3]
-            ))
+            verify::<crate::profile::Standard, _, _>(
+                &[Circuit::Hashes1],
+                &claims,
+                correct.into_iter(),
+                |_| (4, alloc::vec![3])
+            )
             .is_ok()
         );
         assert!(
-            verify(
+            verify::<crate::profile::Standard, _, _>(
                 &[Circuit::Hashes1],
                 &claims,
                 correct.into_iter().rev(),

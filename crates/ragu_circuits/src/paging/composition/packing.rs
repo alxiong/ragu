@@ -1,18 +1,14 @@
 //! Physical pages of a composed relation. Source gadgets contribute gates,
 //! public ports and authenticated stage reads independently of page ownership.
 
-use super::{Source, compile};
-use crate::{
-    Circuit, WithAux,
-    paging::{check, refuse, regular::StageId, replay::Program},
-    polynomials::Rank,
-};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
     vec,
     vec::Vec,
 };
 use core::ops::Range;
+
 use ragu_core::{
     Coeff, Error, Result,
     drivers::{Driver, DriverValue},
@@ -25,6 +21,13 @@ use ragu_primitives::{
     io::{Buffer, Write},
 };
 use udon::field::Field;
+
+use super::{Source, compile};
+use crate::{
+    Circuit, WithAux,
+    paging::{check, refuse, regular::StageId, replay::Program},
+    polynomials::Rank,
+};
 
 /// Logical columns of an operation, in its actual public Write order. Sharing
 /// an ID obliges a fused page to equate both values. The phase identifies
@@ -41,6 +44,12 @@ pub struct PortLayout {
 pub struct PageAssignment {
     /// Consecutive source gadgets whose occurrences this page enforces.
     pub sections: Range<usize>,
+    /// Exclusive atom end in the full source.
+    pub end: u32,
+    /// Physical gates including the reserved stages and system gate.
+    pub gates: usize,
+    /// Constraint rows charged to the page, including public fields and equalities.
+    pub rows: usize,
     /// Source port schema exposed by the page.
     pub public: usize,
     /// Terminal commitment whose path the physical page reserves.
@@ -80,10 +89,21 @@ impl<F: Field> Write<F> for Kind![F; @Columns<'_, _>] {
 /// A checked circuit holding only the selected source occurrences, shared
 /// public-column equalities and the actual target. There is no source
 /// circuit inside this registry object.
+#[derive(Clone, Debug)]
 pub struct PackedPage<F: Field> {
-    program: Program<F>,
+    program: Arc<Program<F>>,
     reserved: usize,
     gates: usize,
+    #[cfg(feature = "test-utils")]
+    root_ranges: Vec<Range<usize>>,
+}
+
+#[cfg(feature = "test-utils")]
+impl<F: Field> PackedPage<F> {
+    /// Positions in the physical root segment of the selected logical gadget.
+    pub fn root_range(&self, member: usize) -> Range<usize> {
+        self.root_ranges[member].clone()
+    }
 }
 
 impl<F: Field> Circuit<F> for PackedPage<F> {
@@ -197,6 +217,9 @@ impl<F: Field, R: Rank> Source<F, R> {
             .map(|b| b.role)
             .collect();
         Some(PageAssignment {
+            end: self.sections[sections.end - 1].interval.end,
+            gates,
+            rows,
             sections,
             public,
             terminal,
@@ -213,17 +236,8 @@ impl<F: Field, R: Rank> Source<F, R> {
     /// Rejects unauthenticated reads, incompatible public schemas, an
     /// unplaceable source gadget or any difference in the emitted relation.
     pub fn pack(&self, ports: &[PortLayout]) -> Result<Vec<(PageAssignment, PackedPage<F>)>> {
+        self.check_ports(ports)?;
         let n = self.sections.len();
-        if !self.valid || self.previous_end != 0 || ports.len() != n || n == 0 {
-            return refuse("packing requires one complete unconsumed fold".into());
-        }
-        for (section, schema) in self.sections.iter().zip(ports) {
-            if schema.columns.len() != section.fields.len()
-                || schema.columns.iter().collect::<BTreeSet<_>>().len() != schema.columns.len()
-            {
-                return refuse("ambiguous fold public columns".into());
-            }
-        }
         let mut distance = vec![usize::MAX; n + 1];
         let mut previous = vec![None; n + 1];
         distance[0] = 0;
@@ -262,6 +276,59 @@ impl<F: Field, R: Rank> Source<F, R> {
                 Ok((choice, page))
             })
             .collect()
+    }
+
+    fn check_ports(&self, ports: &[PortLayout]) -> Result<()> {
+        let n = self.sections.len();
+        if !self.valid || self.previous_end != 0 || ports.len() != n || n == 0 {
+            return refuse("packing requires one complete unconsumed fold".into());
+        }
+        for (section, schema) in self.sections.iter().zip(ports) {
+            if schema.columns.len() != section.fields.len()
+                || schema.columns.iter().collect::<BTreeSet<_>>().len() != schema.columns.len()
+            {
+                return refuse("ambiguous fold public columns".into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Expand a census cut directly, with the supplied public owner of each
+    /// interval. Registration rechecks budgets, stage reads and the complete
+    /// emitted relation. The cut must cover the source exactly once.
+    ///
+    /// # Errors
+    /// Fails for an illegal interval or a public owner that cannot expose
+    /// every column required by the participating operations.
+    pub fn pack_at(
+        &self,
+        ports: &[PortLayout],
+        cuts: &[(usize, usize)],
+    ) -> Result<Vec<(PageAssignment, PackedPage<F>)>> {
+        self.check_ports(ports)?;
+        let mut start = 0;
+        let mut pages = Vec::new();
+        for &(end, public) in cuts {
+            if !(start < end && end <= ports.len() && (start..end).contains(&public)) {
+                return refuse("invalid physical page ends or public owner".into());
+            }
+            let mut choice = self.assignment(ports, start..end).ok_or_else(|| {
+                Error::Initialization(
+                    "pinned physical fold page exceeds its budget or stage path".into(),
+                )
+            })?;
+            if ports[choice.public].columns != ports[public].columns {
+                return refuse("pinned page owner has the wrong public target".into());
+            }
+            choice.public = public;
+            let page = self.physical_page(ports, &choice)?;
+            pages.push((choice, page));
+            start = end;
+        }
+        if start != ports.len() {
+            return refuse("physical cut leaves source operations without a page".into());
+        }
+        Ok(pages)
     }
 
     fn physical_page(
@@ -325,7 +392,26 @@ impl<F: Field, R: Rank> Source<F, R> {
             .map(|i| self.sections[i].encoded_gates)
             .sum();
         let page = PackedPage {
-            program,
+            program: Arc::new(program),
+            #[cfg(feature = "test-utils")]
+            root_ranges: {
+                let mut start = first;
+                choice
+                    .sections
+                    .clone()
+                    .map(|i| {
+                        let section = &self.sections[i];
+                        let gates = recording.operations
+                            [section.operations.start..section.encoded_end]
+                            .iter()
+                            .filter(|op| matches!(op, crate::paging::record::Operation::Gate(_)))
+                            .count();
+                        let range = start..start + gates;
+                        start = range.end;
+                        range
+                    })
+                    .collect()
+            },
             reserved,
             gates,
         };

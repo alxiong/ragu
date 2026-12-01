@@ -62,8 +62,8 @@ fn decoded_proof_equals_the_original_and_rejects_wrong_vector_lengths() {
         )*};
     }
     reject_lengths!(
-        native_bind_challenges_rxs,
-        native_bind_challenges_commitments,
+        native_fold_rxs,
+        native_fold_commitments,
         native_endoscaling_step_rxs,
         native_endoscaling_step_commitments,
         nested_endoscaling_step_rxs,
@@ -81,7 +81,7 @@ fn a_proof_of_another_shape_has_no_serialization() {
         .unwrap();
     let mut proof = app.bootstrap_pcd().into_parts().0;
     // A vector of another length than the profile fixes has no encoding.
-    proof.native_bind_challenges_rxs.pop();
+    proof.native_fold_rxs.pop();
     let error = serde_json::to_string(&proof).unwrap_err();
     assert!(error.to_string().contains("no encoding"), "{error}");
 }
@@ -159,7 +159,7 @@ fn a_supplied_bootstrap_proof_replaces_the_bootstrap_fuse() {
 
     // Refused: a proof of another shape, and a proof of another step.
     let mut short = TestProof::from_bytes(&stored).unwrap();
-    short.native_bind_challenges_rxs.pop();
+    short.native_fold_rxs.pop();
     assert!(app_builder().unwrap().with_bootstrap(short).is_err());
     assert!(
         app_builder()

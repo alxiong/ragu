@@ -765,6 +765,18 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: Selectable
         (&self.native_plans.intervals, &self.nested_plans.intervals)
     }
 
+    /// Census measurements for the generated Fuse circuits actually registered,
+    /// in native and nested registry order.
+    #[cfg(feature = "test-utils")]
+    pub fn fold_page_assignments(
+        &self,
+    ) -> [Vec<&ragu_circuits::paging::composition::PageAssignment>; 2] {
+        [
+            self.native_plans.assignments(),
+            self.nested_plans.assignments(),
+        ]
+    }
+
     /// The profile's prover context, as given to
     /// [`finalize_with`](ApplicationBuilder::finalize_with): for an
     /// aggregator application, the `Decompression`

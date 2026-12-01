@@ -51,8 +51,8 @@ fn rejects_malformed_vector_lengths() {
         })+};
     }
     reject_lengths!(
-        native_bind_challenges_rxs,
-        native_bind_challenges_commitments,
+        native_fold_rxs,
+        native_fold_commitments,
         native_endoscaling_step_rxs,
         native_endoscaling_step_commitments,
         nested_endoscaling_step_rxs,

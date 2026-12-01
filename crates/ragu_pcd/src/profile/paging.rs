@@ -55,7 +55,7 @@ use ragu_circuits::{
     Blind, CircuitExt, MaskObject,
     paging::{
         Carry, Checked, Pageable, Pages, Planned,
-        composition::{Compiled, Deferred, Interval, Source},
+        composition::{Compiled, Deferred, Interval, PackedPage, PortLayout, Source},
         regular::{Declaration, StageId},
     },
     polynomials::{Rank, sparse},
@@ -267,6 +267,47 @@ impl Target {
 }
 
 impl Circuit {
+    pub(crate) const NATIVE_SCALARS: [Self; 10] = [
+        Self::Hashes1,
+        Self::Hashes2,
+        Self::Collapse,
+        Self::ComputeV,
+        Self::BindChallenges(0),
+        Self::BindChallenges(1),
+        Self::BindChallenges(2),
+        Self::BindChallenges(3),
+        Self::BindBeta,
+        Self::BindEndoscalar,
+    ];
+    const NESTED_SCALARS: [Self; 2] = [Self::NestedCollapse, Self::NestedComputeV];
+
+    pub(crate) fn sources<P: Profile>(self) -> &'static [Self] {
+        let (ops, ends): (&[Self], &[u8]) = match self {
+            Self::EndoscalingStep(_) | Self::NestedEndoscalingStep(_) => return &[],
+            Self::NestedCollapse | Self::NestedComputeV => {
+                (&Self::NESTED_SCALARS, P::NESTED_FOLD_ENDS)
+            }
+            _ => (&Self::NATIVE_SCALARS, P::NATIVE_FOLD_ENDS),
+        };
+        let index = ops
+            .iter()
+            .position(|op| *op == self)
+            .expect("scalar source");
+        let page = ends.partition_point(|&end| usize::from(end) <= index);
+        let start = page.checked_sub(1).map_or(0, |i| usize::from(ends[i]));
+        &ops[start..usize::from(ends[page])]
+    }
+
+    /// Target of the physical interval that contains this operation.
+    pub(crate) fn page_target<P: Profile>(self) -> Target {
+        self.sources::<P>()
+            .iter()
+            .copied()
+            .map(Self::target)
+            .max_by_key(|target| (target.extra::<P>(1), *target as u8))
+            .unwrap_or_else(|| self.target())
+    }
+
     /// Public encodings consumed and produced by transcript replay, in order.
     fn transcript(self) -> &'static [(usize, &'static str, usize)] {
         use crate::internal::transcript::Round::*;
@@ -337,7 +378,7 @@ impl Circuit {
                         EndoscalingStep(k) => Self::EndoscalingStep(k),
                         _ => return None,
                     }
-                    .target(),
+                    .page_target::<P>(),
                 )
             })
     }
@@ -354,7 +395,7 @@ impl Circuit {
                         EndoscalingStep(k) => Self::NestedEndoscalingStep(k),
                         _ => return None,
                     }
-                    .target(),
+                    .page_target::<P>(),
                 )
             })
     }
@@ -739,9 +780,11 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
             .as_mut()
             .ok_or_else(|| Error::Initialization("fold has no stage declarations".into()))?;
         source.record(&gadget, &(self.registrar.loaded)(which)?)?;
-        self.emitters.push(Box::new(move |registrar, registry| {
-            registrar.emit(registry, gadget)
-        }));
+        if !self.registrar.packed_fold {
+            self.emitters.push(Box::new(move |registrar, registry| {
+                registrar.emit(registry, gadget)
+            }));
+        }
         Ok(())
     }
 
@@ -749,7 +792,6 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
     /// physical entries added and keep their source ownership for the census.
     #[cfg(feature = "test-utils")]
     pub(crate) fn measure(self) -> Result<Vec<ragu_circuits::paging::composition::PageAssignment>> {
-        use ragu_circuits::paging::composition::PortLayout;
         let registrar = self.registrar;
         for (field, _) in &registrar.schema {
             if !registrar.owners.contains(field) {
@@ -758,38 +800,7 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
                 ));
             }
         }
-        let unified = registrar
-            .schema
-            .iter()
-            .map(|(_, width)| width)
-            .sum::<usize>();
-        let mut ports = Vec::new();
-        for &which in &registrar.registered {
-            let target = which.target();
-            let shared = if target == Target::Unit { 0 } else { unified };
-            let extra = (registrar.extra)(target, registrar.header_size);
-            // Distinct extension schemas have disjoint public column names.
-            // Each begins with the full side-specific unified instance.
-            let mut columns = (0..shared as u32).collect::<Vec<_>>();
-            let base = (target as u32 + 1) << 24;
-            if extra >= 1 << 24 || shared >= 1 << 24 {
-                return Err(Error::Initialization(
-                    "fold public schema is too wide".into(),
-                ));
-            }
-            columns.extend((0..extra as u32).map(|i| base + i));
-            if !registrar.nested {
-                columns.push(u32::MAX);
-            }
-            let walk = matches!(
-                which,
-                Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
-            );
-            ports.push(PortLayout {
-                columns,
-                phase: u8::from(walk),
-            });
-        }
+        let ports = registrar.ports()?;
         let source = registrar
             .source
             .take()
@@ -808,13 +819,104 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
         Ok(assignments)
     }
 
-    pub(crate) fn register(
+    pub(crate) fn register<P: Profile>(
         self,
-        registry: RegistryBuilder<'params, F, R>,
+        mut registry: RegistryBuilder<'params, F, R>,
     ) -> Result<RegistryBuilder<'params, F, R>> {
-        self.emitters
-            .into_iter()
-            .try_fold(registry, |registry, emit| emit(self.registrar, registry))
+        if !P::PACKED_FOLD {
+            return self
+                .emitters
+                .into_iter()
+                .try_fold(registry, |registry, emit| emit(self.registrar, registry));
+        }
+        let registrar = self.registrar;
+        let ports = registrar.ports()?;
+        let operations = core::mem::take(&mut registrar.registered);
+        let source = registrar
+            .source
+            .take()
+            .ok_or_else(|| Error::Initialization("missing complete fold source".into()))?;
+        let mut cuts = Vec::new();
+        let mut first = 0;
+        for (i, &op) in operations.iter().enumerate() {
+            let members = op.sources::<P>();
+            if !members.is_empty() && members.last() != Some(&op) {
+                continue;
+            }
+            let owner = (first..=i)
+                .find(|&j| operations[j].target() == op.page_target::<P>())
+                .ok_or_else(|| {
+                    Error::Initialization("missing physical page public owner".into())
+                })?;
+            cuts.push((i + 1, owner));
+            first = i + 1;
+        }
+        let expected = registry.num_internal_circuits() + cuts.len();
+        for (assignment, page) in source.pack_at(&ports, &cuts)? {
+            #[cfg(feature = "test-utils")]
+            let measured = assignment.clone();
+            let members = operations[assignment.sections].to_vec();
+            let owner = *members.last().expect("nonempty interval");
+            let terminal = if registrar.nested {
+                let role = if matches!(owner, Circuit::NestedEndoscalingStep(_)) {
+                    nested::RxIndex::PointsStage
+                } else {
+                    nested::RxIndex::ChallengeStage
+                };
+                stage_id(role.position::<P>())?
+            } else {
+                let role = native::claims::terminal::<P>(owner);
+                stage_id(role.position::<P>())?
+            };
+            let mut actual = assignment.loaded;
+            let mut expected_reads = Vec::new();
+            for &member in &members {
+                for role in (registrar.loaded)(member)? {
+                    if !expected_reads.contains(&role) {
+                        expected_reads.push(role);
+                    }
+                }
+            }
+            actual.sort_unstable();
+            expected_reads.sort_unstable();
+            if actual != expected_reads || terminal != assignment.terminal {
+                return refuse(
+                    owner,
+                    "physical stage loads or terminal differ from the page claim".into(),
+                );
+            }
+            let interval = Interval {
+                end: assignment.end,
+                terminal: assignment.terminal,
+            };
+            let i = registrar.plans.intervals.len();
+            if registrar
+                .recipe
+                .page(i, owner.page_target::<P>())?
+                .is_some_and(|pin| pin != interval)
+            {
+                return refuse(
+                    owner,
+                    "candidate differs from selected physical interval".into(),
+                );
+            }
+            registrar.plans.intervals.push(interval);
+            registrar.registered.push(owner);
+            registry = registry.register_internal_circuit(page.clone())?;
+            registrar.plans.generated.push(Physical {
+                #[cfg(feature = "test-utils")]
+                measured,
+                members,
+                public: operations[assignment.public],
+                page,
+            });
+        }
+        if registry.num_internal_circuits() != expected {
+            return Err(Error::Initialization(
+                "physical fold count differs from registry".into(),
+            ));
+        }
+        Ok(registry)
     }
 }
 
@@ -825,6 +927,7 @@ impl<'a, 'params, F: Field, R: Rank> Fold<'a, 'params, F, R> {
 /// extension slots they take, which come after every circuit.
 pub struct Registrar<'params, F: Field, R: Rank> {
     source: Option<Source<F, R>>,
+    packed_fold: bool,
     recipe: recipe::Layout,
     registered: Vec<Circuit>,
     check_targets: fn(&[Circuit]) -> Result<()>,
@@ -859,6 +962,7 @@ pub struct Plans<F: Field> {
     /// Checked intervals in the shared source, in registration order.
     pub(crate) intervals: Vec<Interval>,
     compiled: Vec<(Circuit, Compiled<F>)>,
+    generated: Vec<Physical<F>>,
     /// The fuse's circuits', by paged circuit.
     fuse: Vec<Option<Planned<F>>>,
     /// The pages of the extension's paged circuits, in the order the
@@ -866,11 +970,21 @@ pub struct Plans<F: Field> {
     extension: Vec<Planned<F>>,
 }
 
+#[derive(Clone, Debug)]
+struct Physical<F: Field> {
+    #[cfg(feature = "test-utils")]
+    measured: ragu_circuits::paging::composition::PageAssignment,
+    members: Vec<Circuit>,
+    public: Circuit,
+    page: PackedPage<F>,
+}
+
 impl<F: Field> Default for Plans<F> {
     fn default() -> Self {
         Plans {
             intervals: Vec::new(),
             compiled: Vec::new(),
+            generated: Vec::new(),
             fuse: Vec::new(),
             extension: Vec::new(),
         }
@@ -878,6 +992,23 @@ impl<F: Field> Default for Plans<F> {
 }
 
 impl<F: Field> Plans<F> {
+    #[cfg(feature = "test-utils")]
+    pub(crate) fn assignments(&self) -> Vec<&ragu_circuits::paging::composition::PageAssignment> {
+        self.generated.iter().map(|page| &page.measured).collect()
+    }
+    #[cfg(test)]
+    pub(crate) fn root_range(&self, operation: Circuit) -> core::ops::Range<usize> {
+        self.generated
+            .iter()
+            .find_map(|page| {
+                page.members
+                    .iter()
+                    .position(|&op| op == operation)
+                    .map(|i| page.page.root_range(i))
+            })
+            .expect("operation in generated fold")
+    }
+
     pub(crate) fn trace<'source, R: Rank, S: Pageable<F, R> + Pinned>(
         &self,
         circuit: MultiStage<F, R, S>,
@@ -909,6 +1040,17 @@ impl<F: Field> Plans<F> {
         deferred: &mut Deferred<F>,
     ) -> Result<ragu_circuits::WithAux<ragu_circuits::Trace<F>, S::Aux<'source>>> {
         let which = circuit.inner().which();
+        if let Some(page) = self
+            .generated
+            .iter()
+            .find(|p| p.members.as_slice() == [which])
+        {
+            let (gates, public, aux) =
+                ragu_circuits::paging::composition::capture_section(&circuit, witness)?;
+            let trace = page.page.trace((&gates, &public))?.into_output();
+            return Ok(ragu_circuits::WithAux::new(trace, aux));
+        }
+
         if let Some((_, compiled)) = self.compiled.iter().find(|(id, _)| *id == which) {
             let (trace, (aux, next)) = compiled
                 .page(alloc::sync::Arc::new(circuit))
@@ -1057,6 +1199,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         }
         Registrar {
             source: None,
+            packed_fold: P::PACKED_FOLD,
             recipe: recipe::Layout::Source,
             registered: Vec::new(),
             check_targets: if nested {
@@ -1090,6 +1233,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             plans: Plans {
                 intervals: Vec::new(),
                 compiled: Vec::new(),
+                generated: Vec::new(),
                 fuse: placements.iter().map(|_| None).collect(),
                 extension: Vec::new(),
             },
@@ -1098,6 +1242,38 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             user_stages: base.circuits,
             extension: Vec::new(),
         }
+    }
+
+    fn ports(&self) -> Result<Vec<PortLayout>> {
+        let unified = self.schema.iter().map(|(_, width)| width).sum::<usize>();
+        let mut ports = Vec::new();
+        for &which in &self.registered {
+            let target = which.target();
+            let shared = if target == Target::Unit { 0 } else { unified };
+            let extra = (self.extra)(target, self.header_size);
+            // Distinct extension schemas have disjoint public column names.
+            // Each begins with the full side-specific unified instance.
+            let mut columns = (0..shared as u32).collect::<Vec<_>>();
+            let base = (target as u32 + 1) << 24;
+            if extra >= 1 << 24 || shared >= 1 << 24 {
+                return Err(Error::Initialization(
+                    "fold public schema is too wide".into(),
+                ));
+            }
+            columns.extend((0..extra as u32).map(|i| base + i));
+            if !self.nested {
+                columns.push(u32::MAX);
+            }
+            let walk = matches!(
+                which,
+                Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
+            );
+            ports.push(PortLayout {
+                columns,
+                phase: u8::from(walk),
+            });
+        }
+        Ok(ports)
     }
 
     pub(crate) fn source<C: super::ProfiledCycle>(
@@ -1442,6 +1618,10 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
 /// Traces one side's internal circuits, whole or in pages, and keeps the
 /// polynomials the pages add to the extension.
 pub struct Prover<F: Field, R: Rank> {
+    captured: Vec<[F; 4]>,
+    scalar_rxs: Vec<sparse::Polynomial<F, R>>,
+    public: Vec<F>,
+    next_member: usize,
     deferred: Deferred<F>,
     placements: Vec<Placement>,
     /// The pages the circuits were cut into where they were registered.
@@ -1462,6 +1642,10 @@ impl<F: Field, R: Rank> Prover<F, R> {
     pub(crate) fn new<P: Profile>(nested: bool, plans: &Plans<F>) -> Self {
         let placements = placements::<P>(nested);
         Prover {
+            captured: Vec::new(),
+            scalar_rxs: Vec::new(),
+            public: Vec::new(),
+            next_member: 0,
             deferred: Deferred::default(),
             pages: placements.iter().map(|_| None).collect(),
             carries: placements.iter().map(|_| None).collect(),
@@ -1478,6 +1662,58 @@ impl<F: Field, R: Rank> Prover<F, R> {
                 }
             },
         }
+    }
+
+    pub(crate) fn take_scalars(&mut self) -> Vec<sparse::Polynomial<F, R>> {
+        core::mem::take(&mut self.scalar_rxs)
+    }
+
+    /// Supply the next logical scalar operation. Only the last operation of
+    /// a physical page produces a trace commitment.
+    pub(crate) fn scalar<'source, S, RNG>(
+        &mut self,
+        circuit: MultiStage<F, R, S>,
+        registry: &Registry<'_, F, R>,
+        witness: impl Fn() -> S::Witness<'source>,
+        rng: &mut RNG,
+    ) -> Result<S::Aux<'source>>
+    where
+        S: Pageable<F, R> + Pinned,
+        RNG: CryptoRng,
+    {
+        let which = circuit.inner().which();
+        if let Some(group) = self
+            .plans
+            .generated
+            .iter()
+            .find(|page| page.members.contains(&which))
+        {
+            if group.members.get(self.next_member) != Some(&which) {
+                return refuse(which, "fold witness operation is out of order".into());
+            }
+            let (gates, public, aux) =
+                ragu_circuits::paging::composition::capture_section(&circuit, witness())?;
+            self.captured.extend(gates);
+            if group.public == which {
+                self.public = public;
+            }
+            self.next_member += 1;
+            if self.next_member == group.members.len() {
+                let trace = group
+                    .page
+                    .trace((&self.captured, &self.public))?
+                    .into_output();
+                self.next_member = 0;
+                self.captured.clear();
+                self.public.clear();
+                self.scalar_rxs
+                    .push(registry.assemble(&trace, (self.own)(which), rng)?);
+            }
+            return Ok(aux);
+        }
+        let (rx, aux) = self.prove(circuit, registry, witness, rng)?;
+        self.scalar_rxs.push(rx);
+        Ok(aux)
     }
 
     /// Traces internal circuit `circuit` and assembles its polynomial: the
@@ -1558,7 +1794,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
     ///
     /// Fails if a paged circuit was not proven.
     pub(crate) fn finish(self, rxs: &mut ExtensionRxs<F, R>) -> Result<()> {
-        if !self.deferred.is_empty() {
+        if self.next_member != 0 || !self.deferred.is_empty() {
             return Err(Error::Initialization(
                 "fold ended before deferred gates reached their page".into(),
             ));

@@ -529,7 +529,7 @@ fn extension_entries_take_their_places() {
     assert_eq!(circuits.len(), NativeCircuit::num::<Wider>());
     assert_eq!(
         circuits.len(),
-        native::NUM_FIXED_INTERNAL + shape.native_steps + 6
+        11 + Wider::NATIVE_FOLD_ENDS.len() + 7 + shape.native_steps + 6
     );
     let last_step = circuits
         .iter()
@@ -558,7 +558,10 @@ fn extension_entries_take_their_places() {
 
     let rx = NativeRx::all::<Wider>();
     assert_eq!(rx.len(), NativeRx::num::<Wider>());
-    assert_eq!(rx.len(), native::NUM_FIXED_RX + shape.native_steps + 4);
+    assert_eq!(
+        rx.len(),
+        11 + Wider::NATIVE_FOLD_ENDS.len() + shape.native_steps + 4
+    );
     assert_eq!(
         rx[rx.len() - 4..],
         [
@@ -573,7 +576,7 @@ fn extension_entries_take_their_places() {
     assert_eq!(circuits.len(), NestedCircuit::num::<Wider>());
     assert_eq!(
         circuits.len(),
-        nested::NUM_FIXED_INTERNAL + shape.nested_steps + 3
+        12 + Wider::NESTED_FOLD_ENDS.len() + 2 + shape.nested_steps + 3
     );
     let compute_v = circuits
         .iter()
@@ -588,7 +591,10 @@ fn extension_entries_take_their_places() {
         ]
     );
     let rx = NestedRx::all::<Wider>();
-    assert_eq!(rx.len(), nested::NUM_FIXED_RX + shape.nested_steps + 2);
+    assert_eq!(
+        rx.len(),
+        12 + Wider::NESTED_FOLD_ENDS.len() + shape.nested_steps + 2
+    );
     assert_eq!(
         rx[rx.len() - 2..],
         [NestedRx::ExtensionCircuit(0), NestedRx::ExtensionStage(0)]
@@ -597,7 +603,16 @@ fn extension_entries_take_their_places() {
 
 #[test]
 fn shape_follows_the_declared_extension() {
-    assert_eq!(Shape::of::<Wider>(), Shape::solve(4, 2, 0, 8, 8));
+    assert_eq!(
+        Shape::of::<Wider>(),
+        Shape::solve(
+            4 + Wider::NATIVE_FOLD_ENDS.len() - Standard::NATIVE_FOLD_ENDS.len(),
+            2 + Wider::NESTED_FOLD_ENDS.len() - Standard::NESTED_FOLD_ENDS.len(),
+            0,
+            8,
+            8
+        )
+    );
     assert_ne!(Shape::of::<Wider>(), Shape::of::<Standard>());
     assert_eq!(
         native::RxIndex::num::<Wider>(),
@@ -615,17 +630,17 @@ fn standard_is_the_crate_layout() {
     assert_eq!(
         shape,
         Shape {
-            native_rx: 30,
-            nested_points: 86,
-            nested_steps: 11,
-            nested_rx: 25,
+            native_rx: 25,
+            nested_points: 76,
+            nested_steps: 10,
+            nested_rx: 23,
             nested_online: 0,
-            native_points: 68,
-            native_steps: 9,
+            native_points: 64,
+            native_steps: 8,
             source_polynomials: 0,
         }
     );
-    assert_eq!(shape.polynomials(), 65);
+    assert_eq!(shape.polynomials(), 58);
 }
 
 #[test]
@@ -652,17 +667,17 @@ fn a_nested_online_polynomial_alone_fills_the_native_walk() {
     assert_eq!(
         shape,
         Shape {
-            native_rx: 48,
-            nested_points: 122,
-            nested_steps: 31,
-            nested_rx: 45,
+            native_rx: 42,
+            nested_points: 110,
+            nested_steps: 28,
+            nested_rx: 41,
             nested_online: 1,
-            native_points: 109,
-            native_steps: 27,
+            native_points: 101,
+            native_steps: 25,
             source_polynomials: 0,
         }
     );
-    assert_eq!(shape.polynomials(), 103);
+    assert_eq!(shape.polynomials(), 93);
 
     // A second point overflows the walk and adds a native step. The
     // children's commitments of that step's rx polynomial are two more
@@ -671,13 +686,13 @@ fn a_nested_online_polynomial_alone_fills_the_native_walk() {
     assert_eq!(
         Shape::solve(0, 0, 2, 4, 4),
         Shape {
-            native_rx: 49,
-            nested_points: 124,
-            nested_steps: 31,
-            nested_rx: 45,
+            native_rx: 43,
+            nested_points: 112,
+            nested_steps: 28,
+            nested_rx: 41,
             nested_online: 2,
-            native_points: 110,
-            native_steps: 28,
+            native_points: 102,
+            native_steps: 26,
             source_polynomials: 0,
         }
     );
@@ -707,10 +722,17 @@ fn aggregator_declares_the_decompression() {
     // and for each carry stage, and a paged step takes that many more.
     let native_pages = Aggregator::<4>::NATIVE_PAGES.num_pages();
     let nested_pages = Aggregator::<4>::NESTED_PAGES.num_pages();
-    let expected = |pages: crate::profile::PageCounts| {
+    let expected = |native_scalars: usize,
+                    nested_scalars: usize,
+                    pages: crate::profile::PageCounts| {
         let mut shape = Shape::solve_with_online(
-            native_pages + 1 + aggregator::NATIVE_STAGES + batch + paging::rxs(&pages, false),
-            nested_pages + nested_stages + batch + paging::rxs(&pages, true),
+            11 + native_scalars
+                + native_pages
+                + 1
+                + aggregator::NATIVE_STAGES
+                + batch
+                + paging::rxs(&pages, false),
+            12 + nested_scalars + nested_pages + nested_stages + batch + paging::rxs(&pages, true),
             21,
             21,
             (per_step, 1 + paging::added(pages.endoscaling_step)),
@@ -719,11 +741,22 @@ fn aggregator_declares_the_decompression() {
         shape.source_polynomials = 2;
         shape
     };
-    assert_eq!(shape, expected(pages));
-    // The pins hold for every header size, so the shape does too.
+    assert_eq!(
+        shape,
+        expected(
+            Aggregator::<4>::NATIVE_FOLD_ENDS.len(),
+            Aggregator::<4>::NESTED_FOLD_ENDS.len(),
+            pages
+        )
+    );
+    // The wider header uses its own scalar partition with the same decompression page budget.
     assert_eq!(
         Shape::of::<Aggregator<195>>(),
-        expected(Aggregator::<195>::PAGE_COUNTS)
+        expected(
+            Aggregator::<195>::NATIVE_FOLD_ENDS.len(),
+            Aggregator::<195>::NESTED_FOLD_ENDS.len(),
+            Aggregator::<195>::PAGE_COUNTS
+        )
     );
     assert_eq!(
         Aggregator::<195>::NATIVE_PAGES,
@@ -790,8 +823,8 @@ fn solve_finds_a_fixed_point_for_wider_profiles() {
         let shape = Shape::solve(native_extension, nested_extension, 0, 4, 4);
         let again = Shape::with_native_steps(
             shape.native_steps,
-            native_extension,
-            nested_extension,
+            native::NUM_FIXED_RX + native_extension,
+            nested::NUM_FIXED_RX + nested_extension,
             0,
             0,
             (4, 1),

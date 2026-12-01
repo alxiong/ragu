@@ -331,67 +331,10 @@ $$1 + \frac{2}{k} + \left(\frac{2}{k}\right)^2 + \cdots
 
 ### Fold page census
 
-The Pasta wallet recipe uses the existing 11 native and 12 nested stage
-commitments. Each fold page reads its inputs from those stages. The selected
-layouts use zero additional carry slots and zero exceptional host assignments.
-The aggregator at the same header widths has more pages because its fold also
-opens the decompression circuits.
+Native and nested folds are recorded separately over the two fields. The source entry points are `internal/native/fold.rs` and `internal/nested/fold.rs` in the `ragu_pcd` crate. Their arithmetic operations refer to the same committed stage cells throughout a side.
 
-| Profile | Header width | Native pages | Nested pages | Recipe bytes |
-|---|---:|---:|---:|---:|
-| Standard | 4 | 19 | 13 | 323 |
-| Standard | 50 | 19 | 13 | 323 |
-| Aggregator | 4 | 47 | 42 | 722 |
-| Aggregator | 50 | 47 | 42 | 722 |
+The census tries consecutive source operations in a single physical page. A candidate must share a witness round, authenticate all stage reads along one path and expose every required public column. The budget includes reserved stage gates, arithmetic, public encoding and the equations that identify shared columns. A shortest-path search chooses the fewest feasible pages at those recursive dimensions. A profile pins the scalar partition to give its proofs a stable shape across applications. Setup re-records and checks each emitted page at the actual rank and header width.
 
-A side's recipe has a two-byte version, four bytes per stage for its role
-and parent, and seven bytes per page for its exclusive atom end, terminal
-stage and public target. Three bytes shared across both sides select the
-challenge prefixes whose points the Eval stage carries between binder pages.
-Standard and Aggregator use prefix lengths 2, 4 and 6. The protocol's stage
-types fix capacities and input order. Each row counts one specialization,
-including its shared tables. Expanded programs and proof bytes are separate
-costs.
+Only the generated pages occupy built-in Fuse circuit slots. The stage masks, application steps and Aggregator decompression extension have separate registry entries. Each child contributes a commitment per physical page. This count changes the number of point scalings in the other field and can remove a walk page when the shape is solved again.
 
-A profile can supply its own tables through `Profile::fold_recipe`. Registration
-checks the selected terminal against its ancestry, the ordered public target
-and the actual claims. Whole gates and routine invocations can cross a typed
-witness-provider boundary. The original provider supplies those gate
-assignments and the receiving page enforces them. In these packed recipes,
-the typed witness provider supplies the public output wrapper for each page.
-An interval can take a suffix of one provider and a prefix of the next when
-its original stage inputs are available and its public port can be encoded.
-The regular pager also supports adding checked copies on a shared ancestor
-stage. The two packed fold profiles use the existing committed slots.
-
-At its own recursive dimensions, nine endoscalings require 4,125 gates and
-7,871 rows on the first native walk page. The first nested walk page needs
-4,146 gates and 7,870 rows. Both exceed the wallet rank's 4,095-gate limit.
-The points stages have the same reservations at header widths 4 and 50.
-
-The offline `compare_walk_cuts` test registers both wallet sides with one
-application step. It rebuilds the claims, quotient sizes and point walks at
-each candidate's own recursive dimensions. The following times are from a
-single optimized run on an AMD Ryzen 7 PRO 8840HS. Recording derives the
-page ends. Loading starts with a fresh registry builder and validates the
-explicit ends. Both timings stop before registry hashing and proof creation.
-
-| Header width | Endoscalings per walk page | Native pages | Nested pages | Record candidate | Load recipe |
-|---|---:|---:|---:|---:|---:|
-| 4 | 7 | 21 | 15 | 2.66 s | 2.67 s |
-| 4 | 8 | 19 | 13 | 2.61 s | 2.57 s |
-| 50 | 7 | 21 | 15 | 2.68 s | 2.66 s |
-| 50 | 8 | 19 | 13 | 2.58 s | 2.58 s |
-
-Using the wallet's native and nested source registries, an Aggregator recipe
-load took 20.79 s at width 4 and 21.00 s at width 50. These timings include
-registration of its decompression circuits. The end-to-end width tests compare
-the independently recorded ends with those used to produce the Aggregator proof.
-
-To repeat the comparison, run
-`cargo test --profile fast-test -p ragu_pcd --all-features --test fold_pager compare_walk_cuts -- --ignored --nocapture`.
-The census records its candidate independently of the checked-in ends.
-It then loads those ends and checks the emitted relations. Its output includes
-the Rust page tables for every candidate. The neighboring profile also puts
-the seventh challenge multiplication on the third binder page. It checks its changed
-Eval partial through a parent and a compressed root.
+The width-19 measurements and iteration history are in `fuse-pager-bench.md` at the repository root.

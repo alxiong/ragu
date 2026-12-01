@@ -575,13 +575,7 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
         native_registry_xy_poly,
         native_eval_rx,
         native_p_poly,
-        native_hashes_1_rx,
-        native_hashes_2_rx,
-        native_collapse_rx,
-        native_compute_v_rx,
-        native_bind_challenges_rxs,
-        native_bind_beta_rx,
-        native_bind_endoscalar_rx,
+        native_fold_rxs,
         native_endoscaling_step_rxs,
         native_extension_circuit_rxs,
         native_extension_stage_rxs,
@@ -612,8 +606,7 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
         nested_registry_xy_poly,
         nested_p_poly,
         nested_challenges_rx,
-        nested_collapse_rx,
-        nested_compute_v_rx,
+        nested_fold_rxs,
         nested_endoscaling_step_commitments: _,
         nested_extension_circuit_commitments: _,
         nested_extension_stage_commitments: _,
@@ -624,8 +617,7 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
         nested_registry_xy_commitment: _,
         nested_p_commitment: _,
         nested_challenges_commitment: _,
-        nested_collapse_commitment: _,
-        nested_compute_v_commitment: _,
+        nested_fold_commitments: _,
         w,
         y,
         z,
@@ -644,13 +636,7 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
         native_registry_xy_commitment: _,
         native_eval_commitment: _,
         native_p_commitment: _,
-        native_hashes_1_commitment: _,
-        native_hashes_2_commitment: _,
-        native_collapse_commitment: _,
-        native_compute_v_commitment: _,
-        native_bind_challenges_commitments: _,
-        native_bind_beta_commitment: _,
-        native_bind_endoscalar_commitment: _,
+        native_fold_commitments: _,
         native_endoscaling_step_commitments: _,
         native_extension_circuit_commitments: _,
         native_extension_stage_commitments: _,
@@ -713,13 +699,9 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
     lines.poly("native_registry_xy_poly", native_registry_xy_poly);
     lines.poly("native_eval_rx", native_eval_rx);
     lines.poly("native_p_poly", native_p_poly);
-    lines.poly("native_hashes_1_rx", native_hashes_1_rx);
-    lines.poly("native_hashes_2_rx", native_hashes_2_rx);
-    lines.poly("native_collapse_rx", native_collapse_rx);
-    lines.poly("native_compute_v_rx", native_compute_v_rx);
-    lines.polys("native_bind_challenges_rxs", native_bind_challenges_rxs);
-    lines.poly("native_bind_beta_rx", native_bind_beta_rx);
-    lines.poly("native_bind_endoscalar_rx", native_bind_endoscalar_rx);
+
+    lines.polys("native_fold_rxs", native_fold_rxs);
+
     lines.polys("native_endoscaling_step_rxs", native_endoscaling_step_rxs);
     lines.polys("native_extension_circuit_rxs", native_extension_circuit_rxs);
     lines.polys("native_extension_stage_rxs", native_extension_stage_rxs);
@@ -756,8 +738,8 @@ fn proof_lines<C: FixtureCycle>(proof: &Proof<C, C::Rank>, lines: &mut Lines) {
     lines.poly("nested_registry_xy_poly", nested_registry_xy_poly);
     lines.poly("nested_p_poly", nested_p_poly);
     lines.poly("nested_challenges_rx", nested_challenges_rx);
-    lines.poly("nested_collapse_rx", nested_collapse_rx);
-    lines.poly("nested_compute_v_rx", nested_compute_v_rx);
+
+    lines.polys("nested_fold_rxs", nested_fold_rxs);
 
     lines.field("w", w);
     lines.field("y", y);

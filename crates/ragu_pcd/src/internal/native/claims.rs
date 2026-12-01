@@ -22,7 +22,7 @@ use ragu_core::{Result, drivers::Driver};
 use ragu_primitives::{Element, vec::Len};
 use udon::field::Field;
 
-use super::{InternalCircuitIndex, NUM_BINDERS, NumSteps, RxComponent, RxIndex};
+use super::{InternalCircuitIndex, NumSteps, RxComponent, RxIndex};
 use crate::{
     internal::revdot::{Builder, Source, sum_polynomials},
     profile::{Profile, paging},
@@ -219,6 +219,50 @@ pub(crate) fn loaded<P: Profile>(circuit: paging::Circuit) -> Vec<RxIndex> {
     }
 }
 
+/// Union of actual stage reads in a physical fold claim. The order of the
+/// sum is deterministic and the terminal's mask constrains its own trace.
+pub(crate) fn physical_reads<P: Profile>(page: paging::Circuit) -> Vec<RxIndex> {
+    let sources = page.sources::<P>();
+    if sources.len() <= 1 {
+        return loaded::<P>(page);
+    }
+    let mut reads = Vec::new();
+    for &op in sources {
+        for stage in loaded::<P>(op) {
+            if !reads.contains(&stage) {
+                reads.push(stage);
+            }
+        }
+    }
+    reads
+}
+
+pub(crate) fn terminal<P: Profile>(page: paging::Circuit) -> RxIndex {
+    if matches!(page, paging::Circuit::EndoscalingStep(_)) {
+        return RxIndex::PointsWalk;
+    }
+    let end = paging::Circuit::NATIVE_SCALARS
+        .iter()
+        .position(|&op| op == page)
+        .expect("native scalar operation")
+        + 1;
+    let start = end - page.sources::<P>().len();
+    [
+        RxIndex::InnerError,
+        RxIndex::OuterError,
+        RxIndex::Eval,
+        RxIndex::PointsWalk,
+        RxIndex::Preamble,
+    ][super::scalar_final_mask(start, end)]
+}
+
+fn terminal_pages<P: Profile>(terminal: RxIndex) -> impl Iterator<Item = RxIndex> {
+    P::NATIVE_FOLD_ENDS.iter().filter_map(move |&end| {
+        let page = paging::Circuit::NATIVE_SCALARS[usize::from(end) - 1];
+        (self::terminal::<P>(page) == terminal).then(|| own(page))
+    })
+}
+
 /// Build claims in unified interleaved order from a source.
 ///
 /// The ordering is: for each claim type, add claims for all proofs before
@@ -260,7 +304,7 @@ where
         let circuit = pageable(own);
         match placed(circuit) {
             Some(placement) => page_stages::<P>(placement),
-            None => loaded::<P>(circuit),
+            None => physical_reads::<P>(circuit),
         }
     };
 
@@ -419,13 +463,22 @@ where
 
             // Final stage mask claims
             InnerErrorFinalStaged => {
-                processor.mask_claim(id, source.rx(Rx(Collapse)))?;
+                processor.mask_claim(
+                    id,
+                    terminal_pages::<P>(InnerError).flat_map(|rx| source.rx(Rx(rx))),
+                )?;
             }
             OuterErrorFinalStaged => {
-                processor.mask_claim(id, source.rx(Rx(Hashes1)).chain(source.rx(Rx(Hashes2))))?;
+                processor.mask_claim(
+                    id,
+                    terminal_pages::<P>(OuterError).flat_map(|rx| source.rx(Rx(rx))),
+                )?;
             }
             PreambleFinalStaged => {
-                processor.mask_claim(id, source.rx(Rx(BindBeta)))?;
+                processor.mask_claim(
+                    id,
+                    terminal_pages::<P>(Preamble).flat_map(|rx| source.rx(Rx(rx))),
+                )?;
             }
 
             // The application stage stays in its block, and the step's own
@@ -446,22 +499,22 @@ where
             EvalFinalStaged => {
                 processor.mask_claim(
                     id,
-                    source.rx(Rx(ComputeV)).chain(
-                        (0..NUM_BINDERS as u32).flat_map(|k| source.rx(Rx(BindChallenges(k)))),
-                    ),
+                    terminal_pages::<P>(Eval).flat_map(|rx| source.rx(Rx(rx))),
                 )?;
             }
             // A paged step is under its pages' mask instead.
             PointsWalkFinalStaged => {
                 processor.mask_claim(
                     id,
-                    source.rx(Rx(BindEndoscalar)).chain(
-                        (0..NumSteps::<P>::len() as u32)
-                            .filter(|&step| {
-                                placed(paging::Circuit::EndoscalingStep(step)).is_none()
-                            })
-                            .flat_map(|step| source.rx(Rx(RxIndex::EndoscalingStep(step)))),
-                    ),
+                    terminal_pages::<P>(PointsWalk)
+                        .flat_map(|rx| source.rx(Rx(rx)))
+                        .chain(
+                            (0..NumSteps::<P>::len() as u32)
+                                .filter(|&step| {
+                                    placed(paging::Circuit::EndoscalingStep(step)).is_none()
+                                })
+                                .flat_map(|step| source.rx(Rx(RxIndex::EndoscalingStep(step)))),
+                        ),
                 )?;
             }
         }

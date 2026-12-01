@@ -487,24 +487,51 @@ where
 }
 
 fn nested_collapse_trace(proof: &Proof<C, R>) -> sparse::Polynomial<Fq, R> {
-    let mut nested_trace = proof.nested_collapse_rx.clone();
+    let mut nested_trace = proof[nested::RxIndex::Collapse].clone();
     for stage in nested::RxIndex::STAGES {
         nested_trace.add_assign(&proof[stage]);
     }
     nested_trace
 }
 
+// The low-level mutation checks below address the standalone gadget's wires.
+// Copy its root segment out of the actual committed page; shared stage wires
+// keep their positions. Collapse has no child routines.
+fn native_collapse_trace(app: &support::App, proof: &Proof<C, R>) -> sparse::Polynomial<Fp, R> {
+    let range = app
+        .native_plans
+        .root_range(crate::profile::paging::Circuit::Collapse);
+    type Last = native::stages::inner_error::Stage<
+        C,
+        R,
+        HEADER_SIZE,
+        native::RevdotParameters<crate::profile::Standard>,
+    >;
+    let first = Last::skip_gates() + Last::num_gates();
+    let mut trace = proof[native::RxIndex::Collapse].clone();
+    trace.add_assign(&proof.native_preamble_rx);
+    trace.add_assign(&proof.native_outer_error_rx);
+    trace.add_assign(&proof.native_inner_error_rx);
+    let source: Vec<_> = trace.iter_coeffs().collect();
+    let mut result = source.clone();
+    let slots = |i: usize| [2 * R::n() - 1 - i, 2 * R::n() + i, i, 4 * R::n() - 1 - i];
+    for (i, gate) in range.enumerate() {
+        for (dst, src) in slots(first + i).into_iter().zip(slots(gate)) {
+            result[dst] = source[src];
+        }
+    }
+    sparse::Polynomial::from_coeffs(result)
+}
+
 fn check_proof_guards(
+    app: &support::App,
     proof: &Proof<C, R>,
     case: &str,
     exempt: bool,
     native_delta: Fp,
     nested_delta: Fq,
 ) -> Result<()> {
-    let mut native_trace = proof.native_collapse_rx.clone();
-    native_trace.add_assign(&proof.native_preamble_rx);
-    native_trace.add_assign(&proof.native_outer_error_rx);
-    native_trace.add_assign(&proof.native_inner_error_rx);
+    let native_trace = native_collapse_trace(app, proof);
     assert_eq!(
         accepts_wrong_c(
             native::circuits::collapse::Circuit::<
@@ -800,6 +827,7 @@ fn check_guards(
     let bootstrap = app.bootstrap_pcd();
     assert!(app.verify_uncompressed(&bootstrap, inputs.verifier_rng())?);
     check_proof_guards(
+        app,
         bootstrap.proof(),
         "bootstrap",
         true,
@@ -811,7 +839,7 @@ fn check_guards(
             app.verify_uncompressed(&pcd, inputs.verifier_rng())?,
             "{case}: honest proof"
         );
-        check_proof_guards(pcd.proof(), case, exempt, native_delta, nested_delta)?;
+        check_proof_guards(app, pcd.proof(), case, exempt, native_delta, nested_delta)?;
     }
     Ok(())
 }
@@ -849,11 +877,10 @@ fn check_noncanonical_unit_children<const CHECK_GRANDPARENTS: bool>() {
                     C::nested_generators(app.params),
                 );
             } else {
-                proof
-                    .native_hashes_1_rx
+                proof.native_fold_rxs[0]
                     .add_assign(&sparse::Polynomial::from_coeffs(vec![Fp::ONE]));
-                proof.native_hashes_1_commitment.0 = ReferenceBackend::sparse_commit_to_affine(
-                    &proof.native_hashes_1_rx,
+                proof.native_fold_commitments[0].0 = ReferenceBackend::sparse_commit_to_affine(
+                    &proof.native_fold_rxs[0],
                     C::host_generators(app.params),
                 );
             }
@@ -1620,10 +1647,7 @@ fn preamble_bridge_hash_must_match_unified_bridge_hash() -> Result<()> {
         circuit.witness(&mut constraints, Empty)?;
 
         let proof = honest.proof();
-        let mut trace = proof.native_collapse_rx.clone();
-        trace.add_assign(&proof.native_preamble_rx);
-        trace.add_assign(&proof.native_outer_error_rx);
-        trace.add_assign(&proof.native_inner_error_rx);
+        let trace = native_collapse_trace(app, proof);
         let coefficients: Vec<_> = trace.iter_coeffs().collect();
         assert!(constraints.hold(&coefficients), "honest collapse trace");
 

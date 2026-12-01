@@ -209,7 +209,7 @@ pub(in crate::fuse) struct NativeFuseProofSource<'rx, C: Cycle, R: Rank> {
     pub(in crate::fuse) randomizer: &'rx NativeRandomizer<C, R>,
 }
 
-impl<'rx, C: Cycle, R: Rank> NativeFuseProofSource<'rx, C, R> {
+impl<'rx, C: crate::profile::ProfiledCycle, R: Rank> NativeFuseProofSource<'rx, C, R> {
     /// Look up the commitment for a [`FoldKey`]: in the corresponding child
     /// proof, or one of the step's own application commitments.
     pub(in crate::fuse) fn get(&self, key: FoldKey) -> C::HostCurve {
@@ -228,7 +228,7 @@ impl<'rx, C: Cycle, R: Rank> NativeFuseProofSource<'rx, C, R> {
     }
 }
 
-impl<'rx, C: Cycle, R: Rank> Source for NativeFuseProofSource<'rx, C, R> {
+impl<'rx, C: crate::profile::ProfiledCycle, R: Rank> Source for NativeFuseProofSource<'rx, C, R> {
     type RxComponent = RxComponent;
     type Rx = Atom<'rx, FoldKey, C::CircuitField, R>;
     type AppCircuitId = CircuitIndex;
@@ -331,7 +331,7 @@ pub(in crate::fuse) struct NestedFuseProofSource<'rx, C: Cycle, R: Rank> {
     pub(in crate::fuse) right: &'rx Proof<C, R>,
 }
 
-impl<'rx, C: Cycle, R: Rank> Source for NestedFuseProofSource<'rx, C, R> {
+impl<'rx, C: crate::profile::ProfiledCycle, R: Rank> Source for NestedFuseProofSource<'rx, C, R> {
     type RxComponent = nested::RxComponent;
     type Rx = &'rx sparse::Polynomial<C::ScalarField, R>;
     type AppCircuitId = ();

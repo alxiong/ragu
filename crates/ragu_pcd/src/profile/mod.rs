@@ -327,10 +327,23 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// circuit-ID domain. Nested registration supplies `None`. A profile
     /// without a pin uses its typed source boundaries.
     fn fold_recipe<Base: Cycle, R: Rank>(
-        native: Option<(usize, u32)>,
+        _native: Option<(usize, u32)>,
     ) -> Option<paging::recipe::Recipe> {
-        paging::recipe::Recipe::built_in::<Base, R, Self>(native)
+        None
     }
+
+    /// Emit independent physical circuits from the complete fold source.
+    /// Profiles that specify individual constituent pager settings retain
+    /// their explicit source-level cuts.
+    const PACKED_FOLD: bool = paging::rxs(&Self::PAGE_COUNTS, false) == 0
+        && paging::rxs(&Self::PAGE_COUNTS, true) == 0
+        && Self::PAGE_COUNTS.endoscaling_step.num_pages() == 1
+        && Self::PAGE_COUNTS.nested_endoscaling_step.num_pages() == 1;
+    /// Exclusive source-operation ends for native scalar pages. Each listed
+    /// page contributes one trace commitment to each child; walks follow.
+    const NATIVE_FOLD_ENDS: &'static [u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    /// Exclusive ends for nested scalar pages after the point walk.
+    const NESTED_FOLD_ENDS: &'static [u8] = &[1, 2];
 
     /// Prefix lengths of the nested challenge sum stored in the three native
     /// Eval point slots. The fold checks each accumulated point at the end of
@@ -895,6 +908,22 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// names an output header slot at all; or if the product of the two
     /// endoscaling counts is at most four.
     fn check() -> Result<()> {
+        if Self::PACKED_FOLD && Self::PAGE_COUNTS != PageCounts::WHOLE {
+            return Err(Error::Initialization(
+                "separate constituent pages conflict with a whole-fold partition".into(),
+            ));
+        }
+        for (ends, len) in [(Self::NATIVE_FOLD_ENDS, 10), (Self::NESTED_FOLD_ENDS, 2)] {
+            if (!Self::PACKED_FOLD && ends.len() != usize::from(len))
+                || ends.first() == Some(&0)
+                || ends.last() != Some(&len)
+                || ends.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err(Error::Initialization(
+                    "invalid scalar fold partition".into(),
+                ));
+            }
+        }
         let [a, b, c] = Self::CHALLENGE_PREFIXES;
         if !(0 < a && a < b && b < c && usize::from(c) < nested::stages::challenges::NUM) {
             return Err(Error::Initialization(
@@ -1723,6 +1752,8 @@ pub(crate) type Source<'params, C, R, B> = <<<C as ProfiledCycle>::Profile as Pr
 pub struct Standard;
 
 impl Profile for Standard {
+    const NATIVE_FOLD_ENDS: &'static [u8] = &[1, 3, 5, 7, 9, 10];
+    const NESTED_FOLD_ENDS: &'static [u8] = &[2];
     const NAME: &'static str = "standard";
     const BUILT_IN: Option<BuiltIn> = Some(BuiltIn(TypeId::of::<Self>));
     const NATIVE_EXTENSION: usize = 0;
@@ -1906,14 +1937,18 @@ impl Shape {
     /// a constant layout, an invalid shape fails at compile time.
     pub const fn of<P: Profile>() -> Self {
         let mut shape = Self::solve_with_online(
-            P::NATIVE_EXTENSION
+            native::NUM_FIXED_RX - Standard::NATIVE_FOLD_ENDS.len()
+                + P::NATIVE_FOLD_ENDS.len()
+                + P::NATIVE_EXTENSION
                 + if P::NATIVE_ONLINE.is_empty() {
                     0
                 } else {
                     online::stages::RXS
                 }
                 + paging::rxs(&P::PAGE_COUNTS, false),
-            P::NESTED_EXTENSION
+            nested::NUM_FIXED_RX - Standard::NESTED_FOLD_ENDS.len()
+                + P::NESTED_FOLD_ENDS.len()
+                + P::NESTED_EXTENSION
                 + if P::NESTED_ONLINE.is_empty() {
                     0
                 } else {
@@ -1952,8 +1987,8 @@ impl Shape {
         nested_endoscalings: usize,
     ) -> Self {
         Self::solve_with_online(
-            native_extension,
-            nested_extension,
+            native::NUM_FIXED_RX + native_extension,
+            nested::NUM_FIXED_RX + nested_extension,
             nested_online,
             0,
             (native_endoscalings, 1),
@@ -1966,8 +2001,8 @@ impl Shape {
     /// polynomials a step takes: one, or one more for each page a paged
     /// step adds and for its carry stage.
     const fn solve_with_online(
-        native_extension: usize,
-        nested_extension: usize,
+        fixed_native_rx: usize,
+        fixed_nested_rx: usize,
         nested_online: usize,
         native_online: usize,
         native_walk: (usize, usize),
@@ -1978,8 +2013,8 @@ impl Shape {
         loop {
             let shape = Self::with_native_steps(
                 native_steps,
-                native_extension,
-                nested_extension,
+                fixed_native_rx,
+                fixed_nested_rx,
                 nested_online,
                 native_online,
                 native_walk,
@@ -1998,17 +2033,17 @@ impl Shape {
     /// imply, whose `native_steps` is the count the resulting batch needs.
     const fn with_native_steps(
         native_steps: usize,
-        native_extension: usize,
-        nested_extension: usize,
+        fixed_native_rx: usize,
+        fixed_nested_rx: usize,
         nested_online: usize,
         native_online: usize,
         (native_endoscalings, native_step_rxs): (usize, usize),
         (nested_endoscalings, nested_step_rxs): (usize, usize),
     ) -> Self {
-        let native_rx = native::NUM_FIXED_RX + native_steps * native_step_rxs + native_extension;
+        let native_rx = fixed_native_rx + native_steps * native_step_rxs;
         let nested_points = nested::num_endoscaling_points(native_rx) + native_online;
         let nested_steps = endoscalar::num_steps(nested_endoscalings, nested_points);
-        let nested_rx = nested::NUM_FIXED_RX + nested_steps * nested_step_rxs + nested_extension;
+        let nested_rx = fixed_nested_rx + nested_steps * nested_step_rxs;
         let native_points = nested::pcs::num_batched_points(nested_rx, nested_online);
         let native_steps = endoscalar::num_steps(native_endoscalings, native_points);
         Shape {

@@ -19,15 +19,17 @@
 use alloc::sync::Arc;
 
 use ragu_circuits::polynomials::{Rank, sparse};
-use ragu_core::Cycle;
 
 use super::Proof;
-use crate::fuzzing::corrupt::{
-    BridgeCommitment, NativeCommitment, NativeRx, NestedAccumulator, NestedCommitment, NestedRx,
-    RxComponent,
+use crate::{
+    fuzzing::corrupt::{
+        BridgeCommitment, NativeCommitment, NativeRx, NestedAccumulator, NestedCommitment,
+        NestedRx, RxComponent,
+    },
+    profile::ProfiledCycle,
 };
 
-impl<C: Cycle, R: Rank> Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> Proof<C, R> {
     /// The native polynomial named by `component`, mutably.
     pub(crate) fn native_component_mut(
         &mut self,
@@ -43,13 +45,8 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
                 OuterError => &mut self.native_outer_error_rx,
                 Query => &mut self.native_query_rx,
                 Eval => &mut self.native_eval_rx,
-                Hashes1 => &mut self.native_hashes_1_rx,
-                Hashes2 => &mut self.native_hashes_2_rx,
-                Collapse => &mut self.native_collapse_rx,
-                ComputeV => &mut self.native_compute_v_rx,
-                BindChallenges(k) => &mut self.native_bind_challenges_rxs[k as usize],
-                BindBeta => &mut self.native_bind_beta_rx,
-                BindEndoscalar => &mut self.native_bind_endoscalar_rx,
+                Hashes1 | Hashes2 | Collapse | ComputeV | BindChallenges(_) | BindBeta
+                | BindEndoscalar => &mut self.native_fold_rxs[idx.scalar_position::<C::Profile>()],
                 EndoscalingStep(step) => &mut self.native_endoscaling_step_rxs[step as usize],
                 ExtensionCircuit(k) => &mut self.native_extension_circuit_rxs[k as usize],
                 ExtensionStage(k) => &mut self.native_extension_stage_rxs[k as usize],
@@ -112,8 +109,7 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
             EndoscalingStep(step) => &mut self.nested_endoscaling_step_rxs[step as usize],
             ExtensionCircuit(k) => &mut self.nested_extension_circuit_rxs[k as usize],
             ExtensionStage(k) => &mut self.nested_extension_stage_rxs[k as usize],
-            Collapse => &mut self.nested_collapse_rx,
-            ComputeV => &mut self.nested_compute_v_rx,
+            Collapse | ComputeV => &mut self.nested_fold_rxs[idx.scalar_position::<C::Profile>()],
             EndoscalarStage => &mut self.nested_endoscalar_rx,
             PointsStage => Arc::make_mut(&mut self.nested_points_rx),
             BridgePreamble => Arc::make_mut(&mut self.bridge_preamble_rx),
@@ -174,13 +170,10 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
                 OuterError => &mut self.native_outer_error_commitment.0,
                 Query => &mut self.native_query_commitment.0,
                 Eval => &mut self.native_eval_commitment.0,
-                Hashes1 => &mut self.native_hashes_1_commitment.0,
-                Hashes2 => &mut self.native_hashes_2_commitment.0,
-                Collapse => &mut self.native_collapse_commitment.0,
-                ComputeV => &mut self.native_compute_v_commitment.0,
-                BindChallenges(k) => &mut self.native_bind_challenges_commitments[k as usize].0,
-                BindBeta => &mut self.native_bind_beta_commitment.0,
-                BindEndoscalar => &mut self.native_bind_endoscalar_commitment.0,
+                Hashes1 | Hashes2 | Collapse | ComputeV | BindChallenges(_) | BindBeta
+                | BindEndoscalar => {
+                    &mut self.native_fold_commitments[idx.scalar_position::<C::Profile>()].0
+                }
                 EndoscalingStep(step) => {
                     &mut self.native_endoscaling_step_commitments[step as usize].0
                 }
@@ -213,8 +206,9 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
                 }
                 ExtensionCircuit(k) => &mut self.nested_extension_circuit_commitments[k as usize].0,
                 ExtensionStage(k) => &mut self.nested_extension_stage_commitments[k as usize].0,
-                Collapse => &mut self.nested_collapse_commitment.0,
-                ComputeV => &mut self.nested_compute_v_commitment.0,
+                Collapse | ComputeV => {
+                    &mut self.nested_fold_commitments[idx.scalar_position::<C::Profile>()].0
+                }
                 EndoscalarStage => &mut self.nested_endoscalar_commitment.0,
                 PointsStage => &mut self.nested_points_commitment.0,
                 BridgePreamble => &mut self.bridge_preamble_commitment,

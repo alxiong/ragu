@@ -178,17 +178,11 @@ pub struct Proof<C: Cycle, R: Rank> {
     pub(crate) native_registry_xy_poly: sparse::Polynomial<C::CircuitField, R>,
     pub(crate) native_eval_rx: sparse::Polynomial<C::CircuitField, R>,
     pub(crate) native_p_poly: sparse::Polynomial<C::CircuitField, R>,
-    pub(crate) native_hashes_1_rx: sparse::Polynomial<C::CircuitField, R>,
-    pub(crate) native_hashes_2_rx: sparse::Polynomial<C::CircuitField, R>,
-    pub(crate) native_collapse_rx: sparse::Polynomial<C::CircuitField, R>,
-    pub(crate) native_compute_v_rx: sparse::Polynomial<C::CircuitField, R>,
-    pub(crate) native_bind_challenges_rxs: Vec<sparse::Polynomial<C::CircuitField, R>>,
-    pub(crate) native_bind_beta_rx: sparse::Polynomial<C::CircuitField, R>,
+    pub(crate) native_fold_rxs: Vec<sparse::Polynomial<C::CircuitField, R>>,
     // The native endoscaling walk over the nested batch's commitments: the
     // endoscalar binding circuit, the steps, the five points stages holding
     // the walk's inputs (see `native::stages::points`) and the walk stage
     // holding the endoscalar's bits and the interstitials.
-    pub(crate) native_bind_endoscalar_rx: sparse::Polynomial<C::CircuitField, R>,
     pub(crate) native_endoscaling_step_rxs: Vec<sparse::Polynomial<C::CircuitField, R>>,
     /// The rx polynomials of the circuits of the profile's native extension.
     pub(crate) native_extension_circuit_rxs: Vec<sparse::Polynomial<C::CircuitField, R>>,
@@ -254,8 +248,7 @@ pub struct Proof<C: Cycle, R: Rank> {
     // Nested instance circuits (ScalarField, NestedCurve commitments): the
     // collapse circuit pins the nested unified instance to the stages and
     // verifies the nested fold; compute-v checks the nested batch evaluation.
-    pub(crate) nested_collapse_rx: sparse::Polynomial<C::ScalarField, R>,
-    pub(crate) nested_compute_v_rx: sparse::Polynomial<C::ScalarField, R>,
+    pub(crate) nested_fold_rxs: Vec<sparse::Polynomial<C::ScalarField, R>>,
 
     // Nested endoscaling commitment caches
     pub(crate) nested_endoscaling_step_commitments: Vec<Cached<C::NestedCurve>>,
@@ -276,8 +269,7 @@ pub struct Proof<C: Cycle, R: Rank> {
     pub(crate) nested_challenges_commitment: Cached<C::NestedCurve>,
 
     // Nested instance circuit commitment caches
-    pub(crate) nested_collapse_commitment: Cached<C::NestedCurve>,
-    pub(crate) nested_compute_v_commitment: Cached<C::NestedCurve>,
+    pub(crate) nested_fold_commitments: Vec<Cached<C::NestedCurve>>,
 
     // Challenges
     pub(crate) w: C::CircuitField,
@@ -300,13 +292,7 @@ pub struct Proof<C: Cycle, R: Rank> {
     pub(crate) native_registry_xy_commitment: Cached<C::HostCurve>,
     pub(crate) native_eval_commitment: Cached<C::HostCurve>,
     pub(crate) native_p_commitment: Cached<C::HostCurve>,
-    pub(crate) native_hashes_1_commitment: Cached<C::HostCurve>,
-    pub(crate) native_hashes_2_commitment: Cached<C::HostCurve>,
-    pub(crate) native_collapse_commitment: Cached<C::HostCurve>,
-    pub(crate) native_compute_v_commitment: Cached<C::HostCurve>,
-    pub(crate) native_bind_challenges_commitments: Vec<Cached<C::HostCurve>>,
-    pub(crate) native_bind_beta_commitment: Cached<C::HostCurve>,
-    pub(crate) native_bind_endoscalar_commitment: Cached<C::HostCurve>,
+    pub(crate) native_fold_commitments: Vec<Cached<C::HostCurve>>,
     pub(crate) native_endoscaling_step_commitments: Vec<Cached<C::HostCurve>>,
     pub(crate) native_extension_circuit_commitments: Vec<Cached<C::HostCurve>>,
     pub(crate) native_extension_stage_commitments: Vec<Cached<C::HostCurve>>,
@@ -403,8 +389,10 @@ impl<C: ProfiledCycle, R: Rank> Proof<C, R> {
                     crate::profile::online::stages::Nested,
                     2,
                 >::len()
-            && self.native_bind_challenges_rxs.len() == native::NUM_BINDERS
-            && self.native_bind_challenges_commitments.len() == native::NUM_BINDERS
+            && self.native_fold_rxs.len() == C::Profile::NATIVE_FOLD_ENDS.len()
+            && self.native_fold_commitments.len() == self.native_fold_rxs.len()
+            && self.nested_fold_rxs.len() == C::Profile::NESTED_FOLD_ENDS.len()
+            && self.nested_fold_commitments.len() == self.nested_fold_rxs.len()
             && self.native_endoscaling_step_rxs.len() == native_steps
             && self.native_endoscaling_step_commitments.len() == native_steps
             && self.native_extension_circuit_rxs.len() == native_extension.circuits.len()
@@ -421,7 +409,7 @@ impl<C: ProfiledCycle, R: Rank> Proof<C, R> {
     }
 }
 
-impl<C: Cycle, R: Rank> core::ops::Index<RxIndex> for Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> core::ops::Index<RxIndex> for Proof<C, R> {
     type Output = sparse::Polynomial<C::CircuitField, R>;
     fn index(&self, idx: RxIndex) -> &sparse::Polynomial<C::CircuitField, R> {
         use RxIndex::*;
@@ -431,13 +419,8 @@ impl<C: Cycle, R: Rank> core::ops::Index<RxIndex> for Proof<C, R> {
             OuterError => &self.native_outer_error_rx,
             Query => &self.native_query_rx,
             Eval => &self.native_eval_rx,
-            Hashes1 => &self.native_hashes_1_rx,
-            Hashes2 => &self.native_hashes_2_rx,
-            Collapse => &self.native_collapse_rx,
-            ComputeV => &self.native_compute_v_rx,
-            BindChallenges(k) => &self.native_bind_challenges_rxs[k as usize],
-            BindBeta => &self.native_bind_beta_rx,
-            BindEndoscalar => &self.native_bind_endoscalar_rx,
+            Hashes1 | Hashes2 | Collapse | ComputeV | BindChallenges(_) | BindBeta
+            | BindEndoscalar => &self.native_fold_rxs[idx.position::<C::Profile>()],
             EndoscalingStep(step) => &self.native_endoscaling_step_rxs[step as usize],
             ExtensionCircuit(k) => &self.native_extension_circuit_rxs[k as usize],
             ExtensionStage(k) => &self.native_extension_stage_rxs[k as usize],
@@ -451,7 +434,7 @@ impl<C: Cycle, R: Rank> core::ops::Index<RxIndex> for Proof<C, R> {
     }
 }
 
-impl<C: Cycle, R: Rank> core::ops::Index<RxComponent> for Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> core::ops::Index<RxComponent> for Proof<C, R> {
     type Output = sparse::Polynomial<C::CircuitField, R>;
     fn index(&self, component: RxComponent) -> &sparse::Polynomial<C::CircuitField, R> {
         match component {
@@ -462,7 +445,7 @@ impl<C: Cycle, R: Rank> core::ops::Index<RxComponent> for Proof<C, R> {
     }
 }
 
-impl<C: Cycle, R: Rank> core::ops::Index<nested::RxIndex> for Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> core::ops::Index<nested::RxIndex> for Proof<C, R> {
     type Output = sparse::Polynomial<C::ScalarField, R>;
     fn index(&self, idx: nested::RxIndex) -> &sparse::Polynomial<C::ScalarField, R> {
         use nested::RxIndex::*;
@@ -470,8 +453,10 @@ impl<C: Cycle, R: Rank> core::ops::Index<nested::RxIndex> for Proof<C, R> {
             EndoscalingStep(step) => &self.nested_endoscaling_step_rxs[step as usize],
             ExtensionCircuit(k) => &self.nested_extension_circuit_rxs[k as usize],
             ExtensionStage(k) => &self.nested_extension_stage_rxs[k as usize],
-            Collapse => &self.nested_collapse_rx,
-            ComputeV => &self.nested_compute_v_rx,
+            Collapse | ComputeV => {
+                &self.nested_fold_rxs
+                    [idx.position::<C::Profile>() - nested::NumSteps::<C::Profile>::len()]
+            }
             EndoscalarStage => &self.nested_endoscalar_rx,
             PointsStage => self.nested_points_rx.as_ref(),
             BridgePreamble => self.bridge_preamble_rx.as_ref(),
@@ -488,7 +473,7 @@ impl<C: Cycle, R: Rank> core::ops::Index<nested::RxIndex> for Proof<C, R> {
     }
 }
 
-impl<C: Cycle, R: Rank> core::ops::Index<nested::RxComponent> for Proof<C, R> {
+impl<C: ProfiledCycle, R: Rank> core::ops::Index<nested::RxComponent> for Proof<C, R> {
     type Output = sparse::Polynomial<C::ScalarField, R>;
     fn index(&self, component: nested::RxComponent) -> &sparse::Polynomial<C::ScalarField, R> {
         match component {
@@ -593,18 +578,13 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
         self.nested_challenges_commitment.0
     }
 
-    pub(crate) fn nested_collapse_commitment(&self) -> C::NestedCurve {
-        self.nested_collapse_commitment.0
-    }
-
-    pub(crate) fn nested_compute_v_commitment(&self) -> C::NestedCurve {
-        self.nested_compute_v_commitment.0
-    }
-
     /// This proof's nested unified instance, as its collapse circuit
     /// serialized it: the accumulator value, the batch evaluation, the lifts
     /// of $x$, $y$ and $u$, and the exported host-curve commitments.
-    pub(crate) fn nested_instance(&self) -> Result<nested::unified::Instance<C::HostCurve>> {
+    pub(crate) fn nested_instance(&self) -> Result<nested::unified::Instance<C::HostCurve>>
+    where
+        C: ProfiledCycle,
+    {
         Ok(nested::unified::Instance {
             c: self.nested_c(),
             v: self.nested_v()?,
@@ -704,7 +684,10 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
     }
 
     /// Returns the native commitment for the given [`RxIndex`].
-    pub(crate) fn native_rx_commitment(&self, idx: RxIndex) -> C::HostCurve {
+    pub(crate) fn native_rx_commitment(&self, idx: RxIndex) -> C::HostCurve
+    where
+        C: ProfiledCycle,
+    {
         use RxIndex::*;
         match idx {
             Preamble => self.native_preamble_commitment.0,
@@ -712,13 +695,8 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
             OuterError => self.native_outer_error_commitment.0,
             Query => self.native_query_commitment.0,
             Eval => self.native_eval_commitment.0,
-            Hashes1 => self.native_hashes_1_commitment.0,
-            Hashes2 => self.native_hashes_2_commitment.0,
-            Collapse => self.native_collapse_commitment.0,
-            ComputeV => self.native_compute_v_commitment.0,
-            BindChallenges(k) => self.native_bind_challenges_commitments[k as usize].0,
-            BindBeta => self.native_bind_beta_commitment.0,
-            BindEndoscalar => self.native_bind_endoscalar_commitment.0,
+            Hashes1 | Hashes2 | Collapse | ComputeV | BindChallenges(_) | BindBeta
+            | BindEndoscalar => self.native_fold_commitments[idx.position::<C::Profile>()].0,
             EndoscalingStep(step) => self.native_endoscaling_step_commitments[step as usize].0,
             ExtensionCircuit(k) => self.native_extension_circuit_commitments[k as usize].0,
             ExtensionStage(k) => self.native_extension_stage_commitments[k as usize].0,
@@ -732,7 +710,10 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
     }
 
     /// Returns the native commitment for the given [`RxComponent`].
-    pub(crate) fn native_commitment(&self, component: RxComponent) -> C::HostCurve {
+    pub(crate) fn native_commitment(&self, component: RxComponent) -> C::HostCurve
+    where
+        C: ProfiledCycle,
+    {
         match component {
             RxComponent::AbA => self.native_a_commitment.0,
             RxComponent::AbB => self.native_b_commitment.0,
@@ -816,7 +797,10 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
 
     /// Returns the nested commitment for one of this proof's nested rx
     /// components.
-    pub(crate) fn nested_rx_commitment(&self, idx: nested::RxIndex) -> C::NestedCurve {
+    pub(crate) fn nested_rx_commitment(&self, idx: nested::RxIndex) -> C::NestedCurve
+    where
+        C: ProfiledCycle,
+    {
         use nested::RxIndex::*;
         match idx {
             EndoscalingStep(step) => self.nested_endoscaling_step_commitment(step),
@@ -834,8 +818,11 @@ impl<C: Cycle, R: Rank> Proof<C, R> {
             BridgeF => self.bridge_f_commitment,
             BridgeEval => self.bridge_eval_commitment,
             ChallengeStage => self.nested_challenges_commitment.0,
-            Collapse => self.nested_collapse_commitment.0,
-            ComputeV => self.nested_compute_v_commitment.0,
+            Collapse | ComputeV => {
+                self.nested_fold_commitments
+                    [idx.position::<C::Profile>() - nested::NumSteps::<C::Profile>::len()]
+                .0
+            }
         }
     }
 }

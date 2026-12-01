@@ -120,7 +120,7 @@ impl<C: Affine, R: Rank> Witness<C, R> {
 /// [`claims::Builder`](crate::internal::revdot::Builder).
 pub(crate) struct NativePolys<'a, C: Cycle, R: Rank>(pub &'a Proof<C, R>);
 
-impl<'a, C: Cycle, R: Rank> Source for NativePolys<'a, C, R> {
+impl<'a, C: crate::profile::ProfiledCycle, R: Rank> Source for NativePolys<'a, C, R> {
     type RxComponent = native::RxComponent;
     type Rx = &'a sparse::Polynomial<C::CircuitField, R>;
     type AppCircuitId = CircuitIndex;
@@ -138,7 +138,7 @@ impl<'a, C: Cycle, R: Rank> Source for NativePolys<'a, C, R> {
 /// The nested counterpart of [`NativePolys`].
 pub(crate) struct NestedPolys<'a, C: Cycle, R: Rank>(pub &'a Proof<C, R>);
 
-impl<'a, C: Cycle, R: Rank> Source for NestedPolys<'a, C, R> {
+impl<'a, C: crate::profile::ProfiledCycle, R: Rank> Source for NestedPolys<'a, C, R> {
     type RxComponent = nested::RxComponent;
     type Rx = &'a sparse::Polynomial<C::ScalarField, R>;
     type AppCircuitId = ();

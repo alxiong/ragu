@@ -509,14 +509,15 @@ fn install_walk(
             walk: &walk,
         })?
         .into_output();
-    proof.native_bind_endoscalar_rx = app.native_registry.assemble(
+    let endoscalar = native::RxIndex::BindEndoscalar.position::<crate::profile::Standard>();
+    proof.native_fold_rxs[endoscalar] = app.native_registry.assemble(
         &trace,
         native::InternalCircuitIndex::BindEndoscalarCircuit
             .circuit_index::<crate::profile::Standard>(),
         rng,
     )?;
-    proof.native_bind_endoscalar_commitment.0 =
-        native_commit(app, &proof.native_bind_endoscalar_rx);
+    proof.native_fold_commitments[endoscalar].0 =
+        native_commit(app, &proof.native_fold_rxs[endoscalar]);
     assert!(crate::proof::uncompressed::verifier::nested_points_match(
         proof
     )?);

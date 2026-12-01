@@ -387,7 +387,7 @@ pub fn native_ky_from_header<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
 /// The nested unified instance's $k(y)$ of `proof` at the nested `y`, with
 /// $c_n$ and $v_n$ derived from the proof's polynomials.
 #[cfg(any(test, feature = "test-utils"))]
-pub fn nested_ky<C: Cycle, R: Rank>(
+pub fn nested_ky<C: crate::profile::ProfiledCycle, R: Rank>(
     proof: &Proof<C, R>,
     y: C::ScalarField,
 ) -> Result<C::ScalarField> {

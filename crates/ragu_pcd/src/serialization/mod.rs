@@ -29,7 +29,7 @@
 //! | 0 | 8 | Magic: `RAGUPCD` and a NUL |
 //! | 8 | 2 | Envelope version: 3 |
 //! | 10 | 2 | Payload kind: 1 proof, 2 compressed proof |
-//! | 12 | 2 | Schema version of that payload kind: 5 |
+//! | 12 | 2 | Schema version of that payload kind: 6 |
 //! | 14 | 2 | Protocol version: 2 (`ragu-pcd-v2`) |
 //! | 16 | 4 | Rank |
 //! | 20 | 8 | Header size, in field elements: 0, as headers are encoded separately |
@@ -61,6 +61,9 @@
 //! Schema 5 uses the listed challenge-stage commitment for the full point in
 //! the native unified instance. Both proof kinds omit the former partial
 //! point. Protocol version 2 binds the changed verification semantics.
+//!
+//! Schema 6 stores scalar fold traces and their commitments in physical page
+//! order. Protocol version 3 verifies these pages and their terminal masks.
 //!
 //! Until the first release, three kinds of change regenerate the fixtures
 //! and keep the versions:

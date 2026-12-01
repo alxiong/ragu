@@ -351,7 +351,7 @@ enum ProofMutation<F> {
     ChallengeY(F),
 }
 
-fn apply_proof_mutation<C: Cycle, R: Rank>(
+fn apply_proof_mutation<C: crate::profile::ProfiledCycle, R: Rank>(
     proof: &mut Proof<C, R>,
     mutation: ProofMutation<C::CircuitField>,
 ) {
@@ -1348,7 +1348,6 @@ mod proof_equivalence {
     //! Semantic proof comparison for backend-equivalence and recursion tests.
 
     use ragu_circuits::polynomials::{Rank, sparse::Polynomial};
-    use ragu_core::Cycle;
     use udon::field::Field;
 
     use super::Proof;
@@ -1370,7 +1369,7 @@ mod proof_equivalence {
                 .all(|(ours, theirs)| polynomial_eq(ours, theirs))
     }
 
-    impl<C: Cycle, R: Rank> Proof<C, R> {
+    impl<C: crate::profile::ProfiledCycle, R: Rank> Proof<C, R> {
         /// Returns the first category in which two proofs differ semantically.
         ///
         /// The exhaustive pattern makes additions to [`Proof`] fail to compile
@@ -1397,13 +1396,7 @@ mod proof_equivalence {
                 native_registry_xy_poly: _,
                 native_eval_rx: _,
                 native_p_poly: _,
-                native_hashes_1_rx: _,
-                native_hashes_2_rx: _,
-                native_collapse_rx: _,
-                native_compute_v_rx: _,
-                native_bind_challenges_rxs: _,
-                native_bind_beta_rx: _,
-                native_bind_endoscalar_rx: _,
+                native_fold_rxs: _,
                 native_endoscaling_step_rxs: _,
                 native_extension_circuit_rxs: _,
                 native_extension_stage_rxs: _,
@@ -1434,8 +1427,7 @@ mod proof_equivalence {
                 nested_registry_xy_poly: _,
                 nested_p_poly: _,
                 nested_challenges_rx: _,
-                nested_collapse_rx: _,
-                nested_compute_v_rx: _,
+                nested_fold_rxs: _,
                 nested_endoscaling_step_commitments: _,
                 nested_extension_circuit_commitments: _,
                 nested_extension_stage_commitments: _,
@@ -1446,8 +1438,7 @@ mod proof_equivalence {
                 nested_registry_xy_commitment: _,
                 nested_p_commitment: _,
                 nested_challenges_commitment: _,
-                nested_collapse_commitment: _,
-                nested_compute_v_commitment: _,
+                nested_fold_commitments: _,
                 w: _,
                 y: _,
                 z: _,
@@ -1466,13 +1457,7 @@ mod proof_equivalence {
                 native_registry_xy_commitment: _,
                 native_eval_commitment: _,
                 native_p_commitment: _,
-                native_hashes_1_commitment: _,
-                native_hashes_2_commitment: _,
-                native_collapse_commitment: _,
-                native_compute_v_commitment: _,
-                native_bind_challenges_commitments: _,
-                native_bind_beta_commitment: _,
-                native_bind_endoscalar_commitment: _,
+                native_fold_commitments: _,
                 native_endoscaling_step_commitments: _,
                 native_extension_circuit_commitments: _,
                 native_extension_stage_commitments: _,
@@ -1646,8 +1631,7 @@ mod proof_equivalence {
             if self.nested_registry_xy_commitment != other.nested_registry_xy_commitment
                 || self.nested_p_commitment != other.nested_p_commitment
                 || self.nested_challenges_commitment != other.nested_challenges_commitment
-                || self.nested_collapse_commitment != other.nested_collapse_commitment
-                || self.nested_compute_v_commitment != other.nested_compute_v_commitment
+                || self.nested_fold_commitments != other.nested_fold_commitments
             {
                 return Some("nested protocol commitments");
             }

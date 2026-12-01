@@ -23,7 +23,7 @@ use ragu_primitives::{
 };
 use rand::{SeedableRng, rngs::StdRng};
 
-struct Payload<const N: usize>;
+struct Payload<const N: usize, const SLOT: usize = 0>;
 impl<const N: usize> Header<Fp> for Payload<N> {
     const SUFFIX: Suffix = Suffix::new(0);
     type OnlinePolyCommit = (Padding, Padding);
@@ -39,13 +39,15 @@ impl<const N: usize> Header<Fp> for Payload<N> {
         })
     }
 }
-impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize> Step<C> for Payload<N> {
-    const INDEX: Index = Index::new(0);
+impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize, const SLOT: usize> Step<C>
+    for Payload<N, SLOT>
+{
+    const INDEX: Index = Index::new(SLOT);
     type Witness<'source> = [Fp; N];
     type Aux<'source> = ();
     type Left = ();
     type Right = ();
-    type Output = Self;
+    type Output = Payload<N>;
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>, const H: usize>(
         &self,
         dr: &mut D,
@@ -57,7 +59,7 @@ impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize> Step<C> for Payload<N>
         (
             Encoded<'dr, D, (), H>,
             Encoded<'dr, D, (), H>,
-            Encoded<'dr, D, Self, H>,
+            Encoded<'dr, D, Self::Output, H>,
         ),
         DriverValue<D, [Fp; N]>,
         DriverValue<D, ()>,
@@ -65,7 +67,7 @@ impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize> Step<C> for Payload<N>
     where
         Self: 'dr,
     {
-        let output = Self::encode(
+        let output = Payload::<N>::encode(
             dr,
             &mut Standard::new(),
             data.as_ref().map(|values| *values),
@@ -82,12 +84,31 @@ impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize> Step<C> for Payload<N>
     }
 }
 
+fn report_pages(
+    profile: &str,
+    sides: [Vec<&ragu_circuits::paging::composition::PageAssignment>; 2],
+    counts: [usize; 2],
+) {
+    for ((side, pages), expected) in ["native", "nested"].into_iter().zip(sides).zip(counts) {
+        assert_eq!(pages.len(), expected);
+        let costs: Vec<_> = pages.iter().map(|p| (p.gates, p.rows)).collect();
+        println!("{profile} {side} (gates,rows) {costs:?}");
+    }
+}
+
 fn run<const H: usize, const N: usize>() -> Result<()> {
     let start = std::time::Instant::now();
     let app = ApplicationBuilder::<Pasta, WalletRank, H>::new()
         .register(Payload::<N>)?
+        .register(Payload::<N, 1>)?
+        .register(Payload::<N, 2>)?
         .finalize(ragu_pcd::pasta::baked_aggregator())?;
     let (native, nested) = app.fold_intervals();
+    report_pages(
+        "Standard",
+        app.fold_page_assignments(),
+        [native.len(), nested.len()],
+    );
     println!(
         "width {H}, cold application setup {:?}, native {native:?}, nested {nested:?}",
         start.elapsed()
@@ -100,6 +121,16 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
     assert!(app.verify_uncompressed(&parent, &mut rng)?);
     let compressed = app.compress(&parent, &mut rng)?;
     assert!(app.verify_compressed(&compressed)?);
+    let wallet_bytes = compressed
+        .proof()
+        .to_bytes()
+        .expect("encode Standard proof")
+        .len();
+    println!(
+        "Standard width {H}: {} native and {} nested Fuse pages, {wallet_bytes} compressed bytes",
+        native.len(),
+        nested.len()
+    );
 
     let census = |pages| {
         ragu_pcd::profile::paging::fold_census_with_sources::<
@@ -123,14 +154,33 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
     let context = Decompression::new(app, &mut rng)?;
     let aggregator = ApplicationBuilder::<Profiled<Pasta, Aggregator<H>>, AggregatorRank, H>::new()
         .register(Payload::<N>)?
+        .register(Payload::<N, 1>)?
+        .register(Payload::<N, 2>)?
         .finalize_with(ragu_pcd::pasta::baked_aggregator(), context)?;
     let (native, nested) = aggregator.fold_intervals();
+    report_pages(
+        "Aggregator",
+        aggregator.fold_page_assignments(),
+        [native.len(), nested.len()],
+    );
     assert_eq!(native, candidate_native);
     assert_eq!(nested, candidate_nested);
     println!("aggregator width {H}, native {native:?}, nested {nested:?}");
     let node = aggregator.decompress(&mut rng, &compressed)?;
     assert_eq!(node.data(), &data);
     assert!(aggregator.verify_uncompressed(&node, &mut rng)?);
+    let proof = aggregator.compress(&node, &mut rng)?;
+    assert!(aggregator.verify_compressed(&proof)?);
+    let bytes = proof
+        .proof()
+        .to_bytes()
+        .expect("encode Aggregator proof")
+        .len();
+    println!(
+        "Aggregator width {H}: {} native and {} nested Fuse pages, {bytes} compressed bytes",
+        native.len(),
+        nested.len()
+    );
     Ok(())
 }
 
@@ -142,6 +192,12 @@ fn four_wire_header() -> Result<()> {
 #[test]
 fn eleven_payload_elements_in_fifty_wires() -> Result<()> {
     run::<50, 11>()
+}
+
+#[test]
+#[ignore = "measure the end-to-end width-19 benchmark"]
+fn benchmark_width_19() -> Result<()> {
+    run::<19, 2>()
 }
 
 /// An adjacent cut with seven complete point scalings per walk page. Using
@@ -281,7 +337,7 @@ fn compare_walk_cuts() -> Result<()> {
 }
 
 /// Count physical circuits inserted into a clean registry on each side. This
-/// iteration holds the child shape fixed to isolate the effect of the new cut.
+/// profile supplies the recursive dimensions for this search.
 #[test]
 #[ignore = "offline whole-fold page search"]
 fn packed_fold_registry() -> Result<()> {
@@ -317,4 +373,20 @@ fn packed_fold_registry() -> Result<()> {
     }
     measure::<Pasta>(ragu_pcd::pasta::baked())?;
     measure::<Profiled<Pasta, Aggregator<19>>>(ragu_pcd::pasta::baked_aggregator())
+}
+
+#[test]
+#[ignore = "check the widest supported decompression header"]
+fn widest_fold_registry() -> Result<()> {
+    let params = ragu_pcd::pasta::baked();
+    let (native, _) = ragu_pcd::profile::paging::pack_fold::<Pasta, WalletRank, 195>(params, 3)?;
+    println!(
+        "width 195 native {:?}",
+        native
+            .iter()
+            .map(|p| p.sections.clone())
+            .collect::<Vec<_>>()
+    );
+    ragu_pcd::profile::paging::fold_census::<Pasta, WalletRank, 195>(params)?;
+    Ok(())
 }

@@ -47,4 +47,10 @@ The offline pass packs all native operations together and all nested operations 
 
 These are measured stand-alone registries at rank 14, width 19 and three application steps. They contain only generated pages. The Standard cut joins both transcript halves with collapse, pairs two binders, joins the remaining binders with the child binding check, and combines nested collapse with batch evaluation. Aggregator merges the second transcript half with collapse and eliminates two more native slots in the binding chain. The input shapes still describe the baseline children. A recursively verified proof size requires the consuming claims, masks, witness and wire format to use the same physical pages.
 
-Reproduce this row with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager packed_fold_registry -- --ignored --nocapture`.
+At commit `6068bd56`, reproduce this row with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager packed_fold_registry -- --ignored --nocapture`.
+
+### 3. Feed the physical page count back into the proof
+
+Each child carries one polynomial and one commitment per physical page. The fixed-point solver uses those counts to size both walks. Native final masks are registered only when a page uses their terminal. The compact five-page native scalar cut produced 13 native and 11 nested Standard Fuse pages at width 19. Its verified compressed Standard proof encoded to **5,920 bytes**, including the envelope. Aggregator at width 19 used 44 native and 41 nested Fuse pages and encoded to **17,600 bytes** after decompression, recompression and verification. These first recursive measurements used one registered application step. At width 4 a recursive wallet proof also passed compression, Aggregator decompression and uncompressed verification.
+
+The same five-page cut exceeded the gate budget at width 195. The wide-header census found six native scalar pages. Since Standard uses one recursive proof shape across widths, the next iteration takes the six-page cut and rechecks the narrow widths.
