@@ -322,6 +322,14 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// Nested counterpart of [`Self::NATIVE_ONLINE_CONSUMERS`].
     const NESTED_ONLINE_CONSUMERS: &'static [u32] = &[];
 
+    /// Prefix lengths of the nested challenge sum stored in the three native
+    /// Eval point slots. The fold checks each accumulated point at the end of
+    /// its source interval. The last interval continues through U, the sign
+    /// and the accepted PreBeta term. These byte-sized source positions can
+    /// change which complete endoscalings a page owns without changing the
+    /// meaning of the child's public commitment.
+    const CHALLENGE_PREFIXES: [u8; 3] = [2, 4, 6];
+
     /// The endoscalings a native endoscaling step performs: what fits a
     /// step beside the stages it reserves at the profile's rank. The walk
     /// over the nested batch takes a step per so many points, so more per
@@ -877,6 +885,12 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// names an output header slot at all; or if the product of the two
     /// endoscaling counts is at most four.
     fn check() -> Result<()> {
+        let [a, b, c] = Self::CHALLENGE_PREFIXES;
+        if !(0 < a && a < b && b < c && usize::from(c) < nested::stages::challenges::NUM) {
+            return Err(Error::Initialization(
+                "challenge prefix lengths must partition the eight lifts".into(),
+            ));
+        }
         Self::NATIVE_ONLINE.check()?;
         Self::NESTED_ONLINE.check()?;
         for (mesh, layout, domain) in [

@@ -1,8 +1,9 @@
 //! Native circuits recomputing the full commitment to the nested challenge stage.
 //!
-//! Each circuit endoscales the generators for two challenges and checks its
-//! running sum. The last reads the sign from the child headers and adds the
-//! accepted `pre_beta` term. The native unified instance exposes the resulting
+//! Each page endoscales a consecutive run of generators and checks its
+//! running sum. Eval holds the three prefix sums selected by the profile.
+//! The last page takes the sign from the child headers and adds the accepted
+//! `pre_beta` term. The native unified instance exposes the resulting
 //! point. The parent compares it to the stage commitment in its walk.
 //!
 //! ## Staging
@@ -48,15 +49,15 @@ use super::super::{
     },
     unified::{self, OutputBuilder},
 };
-use crate::{internal::nested, profile::ProfiledCycle};
+use crate::{
+    internal::nested,
+    profile::{Profile, ProfiledCycle},
+};
 
-/// The number of binding circuits, with two challenges per circuit.
-pub const NUM_BINDERS: usize = nested::stages::challenges::NUM / 2;
+/// One page per partial in the Eval stage, followed by the final sum.
+pub const NUM_BINDERS: usize = 4;
 
-const _: () = assert!(nested::stages::challenges::NUM.is_multiple_of(2));
-
-/// The challenges the binders cover, two per circuit, in challenge-stage
-/// order.
+/// The challenges the binders cover in challenge-stage order.
 pub const NUM_BOUND: usize = nested::stages::challenges::NUM;
 
 /// Reads the challenge at challenge-stage position `i` from the unified
@@ -179,7 +180,10 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, const K: usize>
         let mut acc: Option<Point<'dr, D, C::NestedCurve>> =
             (K > 0).then(|| eval.partials[K - 1].clone());
 
-        for i in 2 * K..2 * (K + 1) {
+        let cuts = C::Profile::CHALLENGE_PREFIXES;
+        let start = K.checked_sub(1).map_or(0, |i| usize::from(cuts[i]));
+        let end = cuts.get(K).map_or(NUM_BOUND, |&i| usize::from(i));
+        for i in start..end {
             let challenge = read_challenge(&mut unified_output, dr, allocator, i)?;
             let challenge = EndoscalarChallenge::from_element(dr, challenge)?;
             let bits = Endoscalar::extract(challenge);
@@ -196,7 +200,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, const K: usize>
             });
         }
 
-        let acc = acc.expect("two terms were added");
+        let acc = acc.expect("the checked interval contains a challenge");
 
         // The last circuit adds the base-case sign's term, plus or minus the
         // generator of the challenge stage's sign value, and provides the sum

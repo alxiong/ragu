@@ -55,18 +55,18 @@ fn verify<I: PartialEq, T: PartialEq>(
     pages: &[Circuit],
     claims: &Claims<I, T>,
     mut values: impl Iterator<Item = Fp>,
-    indices: impl Fn(Circuit) -> (I, T),
+    indices: impl Fn(Circuit) -> (I, Vec<T>),
 ) -> Result<()> {
     let mut claims = claims.0.iter();
     for &page in pages {
-        let (id, polynomial) = indices(page);
+        let (id, expected) = indices(page);
         for proof in 0..2 {
             let valid = claims.next().is_some_and(|(actual, polys)| {
                 *actual == id
                     && polys
-                        .first()
-                        .is_some_and(|(child, own)| *own == polynomial && *child == proof)
-                    && polys.iter().all(|(child, _)| *child == proof)
+                        .iter()
+                        .map(|(child, rx)| (*child, rx))
+                        .eq(expected.iter().map(|rx| (proof, rx)))
             });
             if !valid || values.next() != Some(label(page.target(), proof)) {
                 return Err(Error::Initialization(
@@ -115,11 +115,23 @@ pub(super) fn native<P: Profile>(pages: &[Circuit]) -> Result<()> {
     let values = ky_prefix::<P, _>(&source)
         .skip(3)
         .map(|e| *e.value().take());
+    if pages.len() != Circuit::native_targets::<P>().count() {
+        return Err(Error::Initialization(
+            "incomplete native fold registration".into(),
+        ));
+    }
+    let placements = super::placements::<P>(false);
     verify(pages, &claims, values, |page| {
-        (
-            page.own::<P>(),
-            native::RxComponent::Rx(native::claims::own(page)),
-        )
+        let carry = placements
+            .iter()
+            .find(|p| p.circuit == page)
+            .map(|p| native::RxIndex::ExtensionStage(p.carry));
+        let expected = core::iter::once(native::claims::own(page))
+            .chain(native::claims::loaded::<P>(page))
+            .chain(carry)
+            .map(native::RxComponent::Rx)
+            .collect();
+        (page.own::<P>(), expected)
     })
 }
 
@@ -153,11 +165,24 @@ pub(super) fn nested<P: Profile>(pages: &[Circuit]) -> Result<()> {
     let values = ky_prefix::<P, _>(&source)
         .skip(2)
         .map(|e| *e.value().take());
+    if pages.len() != Circuit::nested_targets::<P>().count() {
+        return Err(Error::Initialization(
+            "incomplete nested fold registration".into(),
+        ));
+    }
+    let placements = super::placements::<P>(true);
     verify(pages, &claims, values, |page| {
-        (
-            page.own::<P>(),
-            nested::RxComponent::Rx(nested::claims::pageable(page).0),
-        )
+        let (own, stages) = nested::claims::pageable(page);
+        let carry = placements
+            .iter()
+            .find(|p| p.circuit == page)
+            .map(|p| nested::RxIndex::ExtensionStage(p.carry));
+        let expected = core::iter::once(own)
+            .chain(stages)
+            .chain(carry)
+            .map(nested::RxComponent::Rx)
+            .collect();
+        (page.own::<P>(), expected)
     })
 }
 
@@ -174,7 +199,15 @@ mod tests {
         let correct = [0, 1].map(|child| label(Target::Header, child));
         assert!(
             verify(&[Circuit::Hashes1], &claims, correct.into_iter(), |_| (
-                4, 3
+                4,
+                alloc::vec![3, 7]
+            ))
+            .is_err()
+        );
+        assert!(
+            verify(&[Circuit::Hashes1], &claims, correct.into_iter(), |_| (
+                4,
+                alloc::vec![3]
             ))
             .is_ok()
         );
@@ -183,7 +216,7 @@ mod tests {
                 &[Circuit::Hashes1],
                 &claims,
                 correct.into_iter().rev(),
-                |_| (4, 3)
+                |_| (4, alloc::vec![3])
             )
             .is_err()
         );

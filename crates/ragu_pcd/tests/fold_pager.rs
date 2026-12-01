@@ -1,7 +1,7 @@
 //! Register each requested width at its recursive shape, then carry a header
 //! through a parent and both terminal verification paths.
 
-use ragu_circuits::polynomials::WalletRank;
+use ragu_circuits::polynomials::{AggregatorRank, Rank, WalletRank};
 use ragu_core::{
     Result,
     drivers::{Driver, DriverValue},
@@ -10,8 +10,10 @@ use ragu_core::{
     pasta::{Fp, Pasta},
 };
 use ragu_pcd::{
-    ApplicationBuilder,
+    ApplicationBuilder, SelectableBackend,
     header::{Header, Padding, Suffix},
+    ipa::IpaCycle,
+    profile::{Aggregator, Decompression, Profile, Profiled, ProfiledCycle, Standard as Wallet},
     step::{Encoded, Index, Oracles, Step},
 };
 use ragu_primitives::{
@@ -37,7 +39,7 @@ impl<const N: usize> Header<Fp> for Payload<N> {
         })
     }
 }
-impl<const N: usize> Step<Pasta> for Payload<N> {
+impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize> Step<C> for Payload<N> {
     const INDEX: Index = Index::new(0);
     type Witness<'source> = [Fp; N];
     type Aux<'source> = ();
@@ -47,7 +49,7 @@ impl<const N: usize> Step<Pasta> for Payload<N> {
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>, const H: usize>(
         &self,
         dr: &mut D,
-        _: &mut Oracles<'_, 'dr, D, Pasta, Self>,
+        _: &mut Oracles<'_, 'dr, D, C, Self>,
         data: DriverValue<D, [Fp; N]>,
         _: DriverValue<D, ()>,
         _: DriverValue<D, ()>,
@@ -84,7 +86,7 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
     let start = std::time::Instant::now();
     let app = ApplicationBuilder::<Pasta, WalletRank, H>::new()
         .register(Payload::<N>)?
-        .finalize(ragu_pcd::pasta::baked())?;
+        .finalize(ragu_pcd::pasta::baked_aggregator())?;
     let (native, nested) = app.fold_intervals();
     println!(
         "width {H}, cold application setup {:?}, native {native:?}, nested {nested:?}",
@@ -96,7 +98,18 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
     let parent = app.rerandomize(leaf, &mut rng)?;
     assert_eq!(parent.data(), &data);
     assert!(app.verify_uncompressed(&parent, &mut rng)?);
-    assert!(app.verify_compressed(&app.compress(&parent, &mut rng)?)?);
+    let compressed = app.compress(&parent, &mut rng)?;
+    assert!(app.verify_compressed(&compressed)?);
+
+    let context = Decompression::new(app, &mut rng)?;
+    let aggregator = ApplicationBuilder::<Profiled<Pasta, Aggregator<H>>, AggregatorRank, H>::new()
+        .register(Payload::<N>)?
+        .finalize_with(ragu_pcd::pasta::baked_aggregator(), context)?;
+    let (native, nested) = aggregator.fold_intervals();
+    println!("aggregator width {H}, native {native:?}, nested {nested:?}");
+    let node = aggregator.decompress(&mut rng, &compressed)?;
+    assert_eq!(node.data(), &data);
+    assert!(aggregator.verify_uncompressed(&node, &mut rng)?);
     Ok(())
 }
 
@@ -108,4 +121,63 @@ fn four_wire_header() -> Result<()> {
 #[test]
 fn eleven_payload_elements_in_fifty_wires() -> Result<()> {
     run::<50, 11>()
+}
+
+/// An adjacent cut with seven complete point scalings per walk page. Using
+/// its own profile makes the recursive shape solver include its extra pages
+/// in both batches, stage reservations and quotient degrees.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Seven;
+impl Profile for Seven {
+    const NAME: &'static str = "fold-census-seven";
+    const NATIVE_EXTENSION: usize = 0;
+    const NESTED_EXTENSION: usize = 0;
+    // Move one full generator multiplication through the old third/fourth
+    // binder boundary. The child still exports the same full point.
+    const CHALLENGE_PREFIXES: [u8; 3] = [2, 4, 7];
+    const NATIVE_ENDOSCALINGS_PER_STEP: usize = 7;
+    const NESTED_ENDOSCALINGS_PER_STEP: usize = 7;
+    type Context<'params, Base, R, B>
+        = ()
+    where
+        Base: IpaCycle + ProfiledCycle<Profile = Wallet>,
+        R: Rank,
+        B: SelectableBackend;
+}
+
+#[test]
+#[ignore = "offline cut census at two recursive shapes"]
+fn compare_walk_cuts() -> Result<()> {
+    fn register<C: ProfiledCycle<Params = ragu_core::pasta::PastaParams>, const H: usize>()
+    -> Result<(usize, usize)> {
+        let now = std::time::Instant::now();
+        let (native, nested) =
+            ragu_pcd::profile::paging::fold_census::<C, WalletRank, H>(ragu_pcd::pasta::baked())?;
+        println!(
+            "{} width {H} fold registration {:?}\n{}",
+            C::Profile::NAME,
+            now.elapsed(),
+            ragu_pcd::profile::paging::format_fold_recipe::<C::Profile>(&native, &nested)?
+        );
+        Ok((native.len(), nested.len()))
+    }
+    macro_rules! compare {
+        ($h:literal) => {{
+            let first = register::<Pasta, $h>()?;
+            let neighbor = register::<Profiled<Pasta, Seven>, $h>()?;
+            assert!(first.0 + first.1 < neighbor.0 + neighbor.1);
+        }};
+    }
+    compare!(4);
+    compare!(50);
+    type Neighbor = Profiled<Pasta, Seven>;
+    let app = ApplicationBuilder::<Neighbor, WalletRank, 4>::new()
+        .register(Payload::<2>)?
+        .finalize(ragu_pcd::pasta::baked())?;
+    let mut rng = StdRng::seed_from_u64(73);
+    let (leaf, ()) = app.seed(&mut rng, Payload::<2>, [Fp::from(1), Fp::from(2)])?;
+    let parent = app.rerandomize(leaf, &mut rng)?;
+    assert!(app.verify_uncompressed(&parent, &mut rng)?);
+    assert!(app.verify_compressed(&app.compress(&parent, &mut rng)?)?);
+    Ok(())
 }

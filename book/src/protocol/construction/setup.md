@@ -339,20 +339,23 @@ opens the decompression circuits.
 
 | Profile | Header width | Native pages | Nested pages | Recipe bytes |
 |---|---:|---:|---:|---:|
-| Standard | 4 | 19 | 13 | 320 |
-| Standard | 50 | 19 | 13 | 320 |
-| Aggregator | 4 | 47 | 42 | 719 |
-| Aggregator | 50 | 47 | 42 | 719 |
+| Standard | 4 | 19 | 13 | 323 |
+| Standard | 50 | 19 | 13 | 323 |
+| Aggregator | 4 | 47 | 42 | 722 |
+| Aggregator | 50 | 47 | 42 | 722 |
 
 A side's recipe has a two-byte version, four bytes per stage for its role
 and parent, and seven bytes per page for its exclusive atom end, terminal
-stage and public target. The protocol's stage types fix capacities and input
+stage and public target. Three bytes shared across both sides select the
+challenge prefixes whose points the Eval stage carries between binder pages.
+Standard and Aggregator use prefix lengths 2, 4 and 6. The protocol's stage types fix capacities and input
 order. Each row of the table counts one specialization, including its shared
 tables. Expanded programs and proof bytes are separate costs.
 
 The offline `compare_walk_cuts` test registers both wallet sides with one
 application step. It rebuilds the claims, quotient sizes and point walks at
-each candidate's own recursive dimensions. A single optimized run gave the
+each candidate's own recursive dimensions. A single optimized run on an
+AMD Ryzen 7 PRO 8840HS gave the
 following cold registration times. Timing starts at registry construction and
 ends when the checked programs are available, before hashing or proof creation.
 
@@ -365,4 +368,6 @@ ends when the checked programs are available, before hashing or proof creation.
 
 To repeat the comparison, run
 `cargo test --profile fast-test -p ragu_pcd --all-features --test fold_pager compare_walk_cuts -- --ignored --nocapture`.
-The output includes the source atom ends for every candidate.
+The output includes the Rust page tables for every candidate. The neighboring
+profile also puts the seventh challenge multiplication on the third binder
+page. It checks its changed Eval partial through a parent and a compressed root.

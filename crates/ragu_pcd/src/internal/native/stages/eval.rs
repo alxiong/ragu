@@ -61,8 +61,8 @@ use crate::{
 pub type PartialsLen = ConstLen<{ NUM_BINDERS - 1 }>;
 
 /// The running sums of the nested challenge binding: partial $k$ is the sum
-/// of the first $2(k+1)$ terms of the nested challenge stage's commitment,
-/// $\sum_{i < 2(k+1)} \mathrm{lift}(\mathrm{ch}_i) \cdot G_{\mathrm{idx}(i)}$.
+/// of the first profile-selected terms of the nested challenge stage's commitment,
+/// $\sum_{i < \mathrm{end}_k} \mathrm{lift}(\mathrm{ch}_i) \cdot G_{\mathrm{idx}(i)}$.
 #[derive(Clone)]
 pub struct BindingPartials<P> {
     pub partials: FixedVec<P, PartialsLen>,
@@ -79,13 +79,14 @@ impl<P: udon::curve::EndomorphismAffine> BindingPartials<P> {
     {
         use ragu_core::FixedGenerators;
 
-        assert_eq!(challenges.lifts.len(), 2 * NUM_BINDERS);
+        assert_eq!(challenges.lifts.len(), nested::stages::challenges::NUM);
+        let cuts = C::Profile::CHALLENGE_PREFIXES;
         let generators = C::nested_generators(params);
-        let bases: Vec<P> = (0..2 * (NUM_BINDERS - 1))
+        let bases: Vec<P> = (0..usize::from(cuts[NUM_BINDERS - 2]))
             .map(|i| generators.g()[generator_index::<C, R>(i)])
             .collect();
         let projective = B::msm_batch(core::array::from_fn::<_, { NUM_BINDERS - 1 }, _>(|k| {
-            let n = 2 * (k + 1);
+            let n = usize::from(cuts[k]);
             (challenges.lifts[..n].iter(), bases[..n].iter())
         }));
         let mut sums = [P::identity(); NUM_BINDERS - 1];

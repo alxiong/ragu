@@ -1378,6 +1378,34 @@ pub fn fold_census<C: super::ProfiledCycle, R: Rank, const H: usize>(
     Ok((native.intervals, nested.intervals))
 }
 
+/// Format the checked ends from [`fold_census`] as the Rust tables consumed
+/// by the profile. The target order comes from the registered claim schemas.
+///
+/// # Errors
+/// Reports a mismatch between the profile's interval and target counts.
+#[cfg(feature = "test-utils")]
+pub fn format_fold_recipe<P: Profile>(native: &[Interval], nested: &[Interval]) -> Result<String> {
+    use core::fmt::Write;
+    let mut out = String::new();
+    let mut table = |name: &str, intervals: &[Interval], targets: Vec<Target>| -> Result<()> {
+        if intervals.len() != targets.len() {
+            return Err(Error::Initialization(
+                "census page and target counts differ".into(),
+            ));
+        }
+        writeln!(out, "const {name}: &[Entry] = &pages([").expect("formatting a string");
+        for (cut, target) in intervals.iter().zip(targets) {
+            writeln!(out, "    ({}, {}, {target:?}),", cut.end, cut.terminal)
+                .expect("formatting a string");
+        }
+        out.push_str("]);\n");
+        Ok(())
+    };
+    table("NATIVE", native, Circuit::native_targets::<P>().collect())?;
+    table("NESTED", nested, Circuit::nested_targets::<P>().collect())?;
+    Ok(out)
+}
+
 /// How one of the fuse's internal circuits sizes up, and what its profile
 /// pins for it.
 #[cfg(feature = "test-utils")]
