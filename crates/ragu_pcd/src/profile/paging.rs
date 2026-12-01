@@ -75,7 +75,7 @@ use ragu_circuits::{
     Blind, CircuitExt, MaskObject,
     paging::{
         Carry, Checked, Pageable, Pages, Planned,
-        composition::{Interval, Source},
+        composition::{Compiled, Interval, Source},
         regular::{Declaration, StageId},
     },
     polynomials::{Rank, sparse},
@@ -693,6 +693,7 @@ pub struct Registrar<'params, F: Field, R: Rank> {
 pub struct Plans<F: Field> {
     /// Checked intervals in the shared source, in registration order.
     pub(crate) intervals: Vec<Interval>,
+    compiled: Vec<(Circuit, Compiled<F>)>,
     /// The fuse's circuits', by paged circuit.
     fuse: Vec<Option<Planned<F>>>,
     /// The pages of the extension's paged circuits, in the order the
@@ -704,6 +705,7 @@ impl<F: Field> Default for Plans<F> {
     fn default() -> Self {
         Plans {
             intervals: Vec::new(),
+            compiled: Vec::new(),
             fuse: Vec::new(),
             extension: Vec::new(),
         }
@@ -711,6 +713,18 @@ impl<F: Field> Default for Plans<F> {
 }
 
 impl<F: Field> Plans<F> {
+    pub(crate) fn trace<'source, R: Rank, S: Pageable<F, R> + Pinned>(
+        &self,
+        circuit: MultiStage<F, R, S>,
+        witness: S::Witness<'source>,
+    ) -> Result<ragu_circuits::WithAux<ragu_circuits::Trace<F>, S::Aux<'source>>> {
+        let which = circuit.inner().which();
+        match self.compiled.iter().find(|(id, _)| *id == which) {
+            Some((_, compiled)) => compiled.page(alloc::sync::Arc::new(circuit)).trace(witness),
+            None => circuit.trace(witness),
+        }
+    }
+
     /// The pages of the extension's paged circuits, in the order the
     /// profile gave them.
     pub(crate) fn extension(&self) -> &[Planned<F>] {
@@ -872,6 +886,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             warmed: placements.iter().map(|_| None).collect(),
             plans: Plans {
                 intervals: Vec::new(),
+                compiled: Vec::new(),
                 fuse: placements.iter().map(|_| None).collect(),
                 extension: Vec::new(),
             },
@@ -1003,11 +1018,14 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         S::Last: 'static,
     {
         let which = circuit.inner().which();
-        if let Some(source) = &mut self.source {
-            self.plans
-                .intervals
-                .push(source.section(&circuit, &(self.loaded)(which)?)?);
-        }
+        let compiled = if let Some(source) = &mut self.source {
+            let (interval, compiled) =
+                source.section(&circuit, &(self.loaded)(which)?, !S::PAGED)?;
+            self.plans.intervals.push(interval);
+            compiled
+        } else {
+            None
+        };
         let target = which.target();
         let schema = if target == Target::Unit {
             &[][..]
@@ -1023,6 +1041,11 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             if !self.owners.insert(field) {
                 return refuse(which, format!("public field {field} has two owners"));
             }
+        }
+        if let Some(compiled) = compiled {
+            let page = compiled.checked(alloc::sync::Arc::new(circuit))?;
+            self.plans.compiled.push((which, compiled));
+            return registry.register_internal_circuit(page);
         }
         if const { S::PAGED } {
             self.paged(registry, circuit)
@@ -1253,7 +1276,7 @@ impl<F: Field, R: Rank> Prover<F, R> {
             self.paged(circuit, registry, witness, rng)
         } else {
             let own = (self.own)(circuit.inner().which());
-            let (trace, aux) = circuit.trace(witness())?.into_parts();
+            let (trace, aux) = self.plans.trace(circuit, witness())?.into_parts();
             Ok((registry.assemble(&trace, own, rng)?, aux))
         }
     }

@@ -813,9 +813,9 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
     let mut pages = paging::Registrar::new::<C::Profile>(true, 0);
     macro_rules! input {
         ($stage:ty, $role:ident) => {
-            ragu_circuits::paging::regular::Declaration::of::<C::ScalarField, R, $stage>(paging::stage_id(
-                RxIndex::$role.position::<C::Profile>(),
-            )?)
+            ragu_circuits::paging::regular::Declaration::of::<C::ScalarField, R, $stage>(
+                paging::stage_id(RxIndex::$role.position::<C::Profile>())?,
+            )
         };
     }
     pages.source(&[

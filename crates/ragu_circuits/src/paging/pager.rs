@@ -415,7 +415,7 @@ impl<F: Field> Draft<F> {
 }
 
 /// Terms as a page runs them.
-fn coeffs<F: Field>(terms: Vec<(u32, F)>) -> Terms<F> {
+pub(super) fn coeffs<F: Field>(terms: Vec<(u32, F)>) -> Terms<F> {
     terms
         .into_iter()
         .map(|(wire, coeff)| {
@@ -686,7 +686,7 @@ fn inner<F>(terms: &[(u32, F)]) -> Vec<u32> {
 /// its own gates, the virtual wires it makes, its constraints and the
 /// routines it calls, each stream in the order the circuit emits it, and
 /// over the routine's own names.
-fn body<F: Field>(recording: &Recording<F>, invocation: &Invocation) -> Body<F> {
+pub(super) fn body<F: Field>(recording: &Recording<F>, invocation: &Invocation) -> Body<F> {
     // The routine's name for each of the circuit's names it may use: its
     // inputs, then what it makes. One it has no name for is left as a wire
     // no routine holds, and a page that calls the routine is refused.

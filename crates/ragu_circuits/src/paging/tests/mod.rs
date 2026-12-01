@@ -2213,3 +2213,36 @@ fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result
     assert!(recipe.expand(flat(Summed), &declarations).is_err());
     Ok(())
 }
+
+#[test]
+fn composed_intervals_replay_nested_calls_with_a_shared_input() -> Result<()> {
+    let stages = [regular::Declaration::of::<Fp, R, Seeds>(7)];
+    let first = Arc::new(MultiStage::new(Seeded::<5>));
+    let second = Arc::new(MultiStage::new(SeededCalls::<3>));
+    let mut source = composition::Source::new(&stages)?;
+    let (a, one) = source.section(&first, &[7], true)?;
+    let (b, two) = source.section(&second, &[7], true)?;
+    assert!(b.end > a.end);
+    let one = one.unwrap().checked(first)?;
+    let two = two.unwrap().checked(second)?;
+    let seeds = [3u64, 5, 7, 11].map(Fp::from);
+    let stage = <Seeds as StageExt<Fp, R>>::rx(Blind::<Fp>::random(&mut rand::rng()), seeds)?;
+    assert!(page_claim_holds(
+        one,
+        seeds,
+        Seeded::<5>::run(seeds),
+        &stage
+    )?);
+    assert!(page_claim_holds(
+        two,
+        seeds,
+        SeededCalls::<3>::run(seeds),
+        &stage
+    )?);
+    assert!(
+        composition::Source::new(&stages)?
+            .section(&MultiStage::new(Seeded::<5>), &[], true)
+            .is_err()
+    );
+    Ok(())
+}

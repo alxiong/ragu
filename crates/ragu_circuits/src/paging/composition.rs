@@ -4,23 +4,26 @@
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    vec,
     vec::Vec,
 };
 use core::{any::TypeId, marker::PhantomData};
 
-use ragu_core::{Coeff, Error, Result, drivers::DriverTypes, maybe::Empty};
+use ragu_core::{Coeff, Error, Result, drivers::DriverTypes, gadgets::Gadget, maybe::Empty};
 use ragu_primitives::GadgetExt;
 use udon::field::Field;
 
 use super::{
-    ONE, VIRTUAL,
-    record::{Prober, Recording},
+    LastPagedCircuit, ONE, Pageable, Plan, VIRTUAL,
+    record::{Operation, Prober, Recorder, Recording},
     refuse,
     regular::{Declaration, StageId},
+    replay::{Program, Step},
 };
 use crate::{
     polynomials::Rank,
-    staging::{MultiStage, MultiStageCircuit, Stage, StageBuilder, StageExt},
+    staging::{MultiStage, Stage, StageBuilder, StageExt},
 };
 
 struct Input {
@@ -109,11 +112,12 @@ impl<F: Field, R: Rank> Source<F, R> {
     /// # Errors
     /// Rejects missing stage claims, changed wire or public mappings, and
     /// inputs used outside their declared capacity.
-    pub fn section<S: MultiStageCircuit<F, R>>(
+    pub fn section<S: Pageable<F, R>>(
         &mut self,
         circuit: &MultiStage<F, R, S>,
         loaded: &[StageId],
-    ) -> Result<Interval>
+        replay: bool,
+    ) -> Result<(Interval, Option<Compiled<F>>)>
     where
         S::Last: 'static,
     {
@@ -144,8 +148,16 @@ impl<F: Field, R: Rank> Source<F, R> {
         let start = self.dr.recording.num_gates;
         let virtual_start = self.dr.recording.virtuals.len();
         let row_start = self.dr.recording.raw.len();
+        let op_start = self.dr.recording.operations.len();
+        let add_start = self.dr.recording.adds;
+        let output_start = self.dr.recording.raw_outputs.len();
         let builder = StageBuilder::over_reserved(&mut self.dr, &wires)?;
         let output = circuit.inner().witness(builder, Empty)?.into_output();
+        output.map(&mut Recorder(&mut self.dr))?;
+        let op_end = self.dr.recording.operations.len();
+        let body_gates = self.dr.recording.num_gates - start;
+        let body_rows = self.dr.recording.raw.len() - row_start;
+        let body_adds = self.dr.recording.adds - add_start;
         let mut fields = Vec::new();
         output.write(&mut self.dr, &mut fields)?;
         let source = &self.dr.recording;
@@ -198,15 +210,139 @@ impl<F: Field, R: Rank> Source<F, R> {
             }
         }
         let end = source.atoms.len() - self.first;
-        self.dr
-            .recording
-            .raw_outputs
-            .extend(fields.iter().map(|f| *f.wire()));
-        Ok(Interval {
+        let interval = Interval {
             end: u32::try_from(end).map_err(|_| {
                 Error::Initialization("source atom count exceeds the recipe format".into())
             })?,
             terminal: terminal.role,
+        };
+        let compiled = if replay {
+            let program = compile(
+                source,
+                &source.operations[op_start..op_end],
+                live.into_iter()
+                    .map(|(local, global)| (global, local))
+                    .collect(),
+                first,
+                &source.raw_outputs[output_start..],
+            )?;
+            Some(Compiled(Arc::new(Plan {
+                limit: R::blind_gate(),
+                held: vec![(first..first + body_gates).map(|n| n as u32).collect()],
+                slots: vec![],
+                programs: vec![program],
+                adds: body_adds,
+                constraints: body_rows,
+            })))
+        } else {
+            None
+        };
+        Ok((interval, compiled))
+    }
+}
+
+/// Executable interval over the source's committed inputs. A witness walk of
+/// the source supplies the gate assignments in occurrence order.
+#[derive(Clone, Debug)]
+pub struct Compiled<F: Field>(Arc<Plan<F>>);
+
+impl<F: Field> Compiled<F> {
+    /// The ordinary staged circuit for this interval.
+    pub fn page<R: Rank, S: Pageable<F, R>>(
+        &self,
+        source: Arc<MultiStage<F, R, S>>,
+    ) -> MultiStage<F, R, LastPagedCircuit<F, R, S, S::Last>> {
+        MultiStage::new(LastPagedCircuit {
+            circuit: source,
+            plan: self.0.clone(),
+            _last: PhantomData,
         })
     }
+
+    /// Re-record the emitted circuit, including output scaffolding, and check
+    /// its gates, rows and invocation interfaces against the source interval.
+    ///
+    /// # Errors
+    /// Rejects a changed relation or a page over its gate or row budget.
+    pub fn checked<R: Rank, S: Pageable<F, R>>(
+        &self,
+        source: Arc<MultiStage<F, R, S>>,
+    ) -> Result<MultiStage<F, R, LastPagedCircuit<F, R, S, S::Last>>> {
+        let first = S::Last::skip_gates() + S::Last::num_gates();
+        let origins = (1..first)
+            .flat_map(|g| [4 * g, 4 * g + 3])
+            .map(|w| (w as u32, w as u32))
+            .collect();
+        let page = self.page(source.clone());
+        super::check::relocated::<F, R, _, _>(&*source, &page, first, first, &origins)?;
+        Ok(page)
+    }
+}
+
+fn compile<F: Field>(
+    source: &Recording<F>,
+    operations: &[Operation],
+    mut names: BTreeMap<u32, u32>,
+    first: usize,
+    outputs: &[u32],
+) -> Result<Program<F>> {
+    names.insert(ONE, ONE);
+    let mut program = Program::new(0);
+    let mut own = first as u32;
+    let get = |names: &BTreeMap<u32, u32>, w: u32| {
+        names.get(&w).copied().ok_or_else(|| {
+            Error::Initialization("cut needs a wire outside its stage path or interval".into())
+        })
+    };
+    for op in operations {
+        match *op {
+            Operation::Gate(g) => {
+                for lane in 0..4 {
+                    names.insert(4 * g as u32 + lane, 4 * own + lane);
+                }
+                own += 1;
+                if let Some(Step::Gates(n)) = program.steps.last_mut() {
+                    *n += 1;
+                } else {
+                    program.steps.push(Step::Gates(1));
+                }
+            }
+            Operation::Call(i) => {
+                let invocation = &source.invocations[i];
+                let inputs = invocation
+                    .inputs
+                    .clone()
+                    .map(|n| get(&names, source.virtuals[n][0].0))
+                    .collect::<Result<Vec<_>>>()?;
+                let start =
+                    program.routine(Arc::new(super::pager::body(source, invocation)), inputs);
+                for (i, name) in invocation.outputs.clone().enumerate() {
+                    names.insert(VIRTUAL | name as u32, start + i as u32);
+                }
+            }
+            Operation::Add(i) | Operation::Row(i) => {
+                let terms = if matches!(op, Operation::Add(_)) {
+                    &source.virtuals[i]
+                } else {
+                    &source.raw[i].1
+                };
+                let terms = super::pager::coeffs(
+                    terms
+                        .iter()
+                        .map(|&(w, c)| Ok((get(&names, w)?, c)))
+                        .collect::<Result<_>>()?,
+                );
+                if matches!(op, Operation::Add(_)) {
+                    let name = program.add(terms);
+                    names.insert(VIRTUAL | i as u32, name);
+                } else {
+                    program.enforce_zero(terms);
+                }
+            }
+        }
+    }
+    for &w in outputs {
+        program.outputs.push(vec![(get(&names, w)?, Coeff::One)]);
+    }
+    Ok(program)
 }

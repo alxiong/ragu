@@ -21,7 +21,7 @@
 use alloc::vec::Vec;
 
 use ragu_circuits::{
-    Blind, CircuitExt,
+    Blind,
     polynomials::{Rank, sparse},
     staging::{MultiStage, StageExt},
 };
@@ -413,13 +413,17 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         let blinds: Vec<Blind<C::ScalarField>> = (step_rxs.len()..num_steps)
             .map(|_| Blind::random(rng))
             .collect();
+        let nested_plans = &self.nested_plans;
         for step_rx in B::map(blinds.into_iter().enumerate(), |(step, blind)| {
             let staged = MultiStage::new(EndoscalingStep::<C::HostCurve, R, C::Profile>::new(step));
-            let step_trace = staged
-                .trace(EndoscalingStepWitness {
-                    endoscalar: beta_endo,
-                    points,
-                })?
+            let step_trace = nested_plans
+                .trace(
+                    staged,
+                    EndoscalingStepWitness {
+                        endoscalar: beta_endo,
+                        points,
+                    },
+                )?
                 .into_output();
             registry.assemble_with_alpha(
                 &step_trace,
@@ -501,12 +505,16 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         let blinds: Vec<Blind<C::CircuitField>> = (step_rxs.len()..num_steps)
             .map(|_| Blind::random(rng))
             .collect();
+        let native_plans = &self.native_plans;
         for step_rx in B::map(blinds.into_iter().enumerate(), |(step, blind)| {
-            let trace = native::circuits::endoscaling_step::Circuit::<C, R>::new(step)
-                .trace(native::circuits::endoscaling_step::Witness {
-                    inputs,
-                    walk: walk_ref,
-                })?
+            let trace = native_plans
+                .trace(
+                    native::circuits::endoscaling_step::Circuit::<C, R>::new(step),
+                    native::circuits::endoscaling_step::Witness {
+                        inputs,
+                        walk: walk_ref,
+                    },
+                )?
                 .into_output();
             registry.assemble_with_alpha(
                 &trace,

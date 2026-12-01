@@ -134,6 +134,7 @@ pub(super) enum Atom {
 pub(super) struct Recording<F> {
     /// Root operations in emission order, including the SYSTEM and reserved gates.
     pub(super) atoms: Vec<Atom>,
+    pub(super) operations: Vec<Operation>,
     pub(super) deadlines: BTreeMap<(&'static str, usize), Vec<u32>>,
     pub(super) fields: Vec<(&'static str, bool, Vec<u32>)>,
     /// The gates the circuit allocates, the SYSTEM gate included.
@@ -314,6 +315,7 @@ impl<F: Field> Prober<F> {
         Prober {
             recording: Recording {
                 atoms: Vec::new(),
+                operations: Vec::new(),
                 fields: Vec::new(),
                 deadlines: BTreeMap::new(),
                 num_gates: 0,
@@ -369,6 +371,9 @@ impl<F: Field> DriverTypes for Prober<F> {
         if let Some(frame) = self.open.last_mut() {
             frame.operations.push(Operation::Gate(gate as usize));
         } else {
+            self.recording
+                .operations
+                .push(Operation::Gate(gate as usize));
             self.recording.atoms.push(Atom::Gate(gate as usize));
         }
         self.recording.num_gates += 1;
@@ -408,6 +413,10 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         virtuals.push(lc(Terms::new()).terms);
         if let Some(frame) = self.open.last_mut() {
             frame.operations.push(Operation::Add(index as usize));
+        } else {
+            self.recording
+                .operations
+                .push(Operation::Add(index as usize));
         }
         self.recording.adds += 1;
         VIRTUAL | index
@@ -419,6 +428,9 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
                 .operations
                 .push(Operation::Row(self.recording.raw.len()));
         } else {
+            self.recording
+                .operations
+                .push(Operation::Row(self.recording.raw.len()));
             self.recording
                 .atoms
                 .push(Atom::Row(self.recording.raw.len()));
@@ -469,6 +481,9 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
             }
             None => {
                 recording
+                    .operations
+                    .push(Operation::Call(recording.invocations.len()));
+                recording
                     .atoms
                     .push(Atom::Call(recording.invocations.len()));
                 recording.invocations.push(invocation);
@@ -479,7 +494,7 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
 }
 
 /// Records each wire of the public output.
-struct Recorder<'a, F: Field>(&'a mut Prober<F>);
+pub(super) struct Recorder<'a, F: Field>(pub(super) &'a mut Prober<F>);
 
 impl<F: Field> WireMap<F> for Recorder<'_, F> {
     type Src = Prober<F>;
