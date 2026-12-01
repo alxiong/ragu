@@ -328,3 +328,41 @@ multiplied by
 
 $$1 + \frac{2}{k} + \left(\frac{2}{k}\right)^2 + \cdots
   = \frac{1}{1 - 2/k} = \frac{k}{k - 2}.$$
+
+### Fold page census
+
+The Pasta wallet recipe uses the existing 11 native and 12 nested stage
+commitments. Each fold page reads its inputs from those stages. The selected
+layouts use zero additional carry slots and zero exceptional host assignments.
+The aggregator at the same header widths has more pages because its fold also
+opens the decompression circuits.
+
+| Profile | Header width | Native pages | Nested pages | Recipe bytes |
+|---|---:|---:|---:|---:|
+| Standard | 4 | 19 | 13 | 320 |
+| Standard | 50 | 19 | 13 | 320 |
+| Aggregator | 4 | 47 | 42 | 719 |
+| Aggregator | 50 | 47 | 42 | 719 |
+
+A side's recipe has a two-byte version, four bytes per stage for its role
+and parent, and seven bytes per page for its exclusive atom end, terminal
+stage and public target. The protocol's stage types fix capacities and input
+order. Each row of the table counts one specialization, including its shared
+tables. Expanded programs and proof bytes are separate costs.
+
+The offline `compare_walk_cuts` test registers both wallet sides with one
+application step. It rebuilds the claims, quotient sizes and point walks at
+each candidate's own recursive dimensions. A single optimized run gave the
+following cold registration times. Timing starts at registry construction and
+ends when the checked programs are available, before hashing or proof creation.
+
+| Header width | Endoscalings per walk page | Native pages | Nested pages | Registration |
+|---|---:|---:|---:|---:|
+| 4 | 7 | 21 | 15 | 2.35 s |
+| 4 | 8 | 19 | 13 | 2.21 s |
+| 50 | 7 | 21 | 15 | 2.25 s |
+| 50 | 8 | 19 | 13 | 2.19 s |
+
+To repeat the comparison, run
+`cargo test --profile fast-test -p ragu_pcd --all-features --test fold_pager compare_walk_cuts -- --ignored --nocapture`.
+The output includes the source atom ends for every candidate.

@@ -222,6 +222,7 @@ pub enum Circuit {
 /// Public statement selected for one fold circuit in both generations of
 /// recursion and by the terminal decider.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub(crate) enum Target {
     Unified,
     Header,
@@ -897,7 +898,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     ) -> Result<()> {
         self.recipe = recipe::Recipe::select::<C, R>(shape);
         if let Some(recipe) = &self.recipe {
-            ragu_circuits::paging::regular::check_canonical_stages::<R>(recipe.tree, stages)?;
+            ragu_circuits::paging::regular::check_canonical_stages::<R>(&recipe.parents(), stages)?;
         }
         self.source = Some(Source::new(stages)?);
         Ok(())
