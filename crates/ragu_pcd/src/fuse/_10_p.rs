@@ -63,6 +63,19 @@ pub(super) type NativeInputs<C> = Inputs<<C as Cycle>::NestedCurve, <C as Profil
 pub(super) type NativeWalk<C> =
     WalkWitness<<C as Cycle>::NestedCurve, <C as ProfiledCycle>::Profile>;
 
+/// Evaluate the public walk directly. A monolithic fold does not witness
+/// or normalize an intermediate accumulator at any preselected boundary.
+fn walk_endpoint<C: udon::curve::EndomorphismAffine>(endo: Uendo, points: &[C]) -> C {
+    use udon::curve::Projective;
+    let scalar: C::Scalar = lift_endoscalar(endo);
+    points[1..]
+        .iter()
+        .fold(points[0].to_projective(), |acc, point| {
+            acc * scalar + point.to_projective()
+        })
+        .to_affine()
+}
+
 /// Collects the polynomials of an accumulation with their commitments.
 struct Accumulator<'a, 'c, C: Cycle, R: Rank> {
     polys: Vec<&'a sparse::Polynomial<C::CircuitField, R>>,
@@ -143,7 +156,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn compute_p<RNG: rand::CryptoRng>(
+    pub(super) fn compute_p<const CAPTURE_STEPS: bool, RNG: rand::CryptoRng>(
         &self,
         rng: &mut RNG,
         beta_endo: Uendo,
@@ -159,11 +172,11 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         randomizers: &Randomizers<C, R>,
         builder: &mut ProofBuilder<'_, C, R, B>,
     ) -> Result<(
-        PointsWitness<C::HostCurve, C::Profile>,
+        Option<PointsWitness<C::HostCurve, C::Profile>>,
         NativeInputs<C>,
-        NativeWalk<C>,
+        Option<NativeWalk<C>>,
     )> {
-        let points = self.compute_native_p(
+        let points = self.compute_native_p::<CAPTURE_STEPS, _>(
             rng,
             beta_endo,
             left,
@@ -184,7 +197,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             &randomizers.nested,
             builder,
         );
-        let native_walk = self.compute_nested_p(
+        let native_walk = self.compute_nested_p::<CAPTURE_STEPS, _>(
             rng,
             beta_endo,
             left,
@@ -200,7 +213,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         Ok((points, native_points, native_walk))
     }
 
-    fn compute_native_p<RNG: rand::CryptoRng>(
+    fn compute_native_p<const CAPTURE_STEPS: bool, RNG: rand::CryptoRng>(
         &self,
         rng: &mut RNG,
         beta_endo: Uendo,
@@ -212,7 +225,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         f: &NativeF<C, R>,
         randomizer: &NativeRandomizer<C, R>,
         builder: &mut ProofBuilder<'_, C, R, B>,
-    ) -> Result<PointsWitness<C::HostCurve, C::Profile>> {
+    ) -> Result<Option<PointsWitness<C::HostCurve, C::Profile>>> {
         // Collect commitments for PointsWitness construction.
         let mut commitments: Vec<C::HostCurve> = Vec::new();
 
@@ -292,7 +305,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
 
         let endoscalar_alpha = Blind::random(rng);
         let points_alpha = Blind::random(rng);
-        let (p_commitment, points) = self.compute_endoscaling(
+        let (p_commitment, points) = self.compute_endoscaling::<CAPTURE_STEPS, _>(
             rng,
             beta_endo,
             &points,
@@ -311,7 +324,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
     /// points: $P_n$ is the walk's last interstitial, which the native steps
     /// enforce and `bind_endoscalar` pins to the unified instance.
     #[allow(clippy::too_many_arguments)]
-    fn compute_nested_p<RNG: rand::CryptoRng>(
+    fn compute_nested_p<const CAPTURE_STEPS: bool, RNG: rand::CryptoRng>(
         &self,
         rng: &mut RNG,
         beta_endo: Uendo,
@@ -323,7 +336,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         randomizer: &NestedRandomizer<C, R>,
         native_points: &NativeInputs<C>,
         builder: &mut ProofBuilder<'_, C, R, B>,
-    ) -> Result<NativeWalk<C>> {
+    ) -> Result<Option<NativeWalk<C>>> {
         let beta: C::ScalarField = lift_endoscalar(beta_endo);
         let batch = self.nested_batch(
             builder,
@@ -341,8 +354,12 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
                 .collect();
             accumulate::<B, _, _>(&nested_f.poly, &rest, beta)
         };
-        let (p_commitment, walk) =
-            self.compute_native_endoscaling(rng, beta_endo, native_points, builder)?;
+        let (p_commitment, walk) = self.compute_native_endoscaling::<CAPTURE_STEPS, _>(
+            rng,
+            beta_endo,
+            native_points,
+            builder,
+        )?;
         // A child can carry a polynomial inconsistent with its cached point.
         // Keep the debug consistency check fallible for such witnesses.
         #[cfg(debug_assertions)]
@@ -367,7 +384,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
     /// Shared by `compute_p` (in `fuse/_10_p.rs`) and by
     /// [`dummy_proof`](Self::dummy_proof), so the nested
     /// endoscaling setup lives in one place.
-    pub(crate) fn compute_endoscaling<RNG: rand::CryptoRng>(
+    pub(crate) fn compute_endoscaling<const CAPTURE_STEPS: bool, RNG: rand::CryptoRng>(
         &self,
         rng: &mut RNG,
         beta_endo: Uendo,
@@ -375,20 +392,21 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         endoscalar_alpha: Blind<C::ScalarField>,
         points_alpha: Blind<C::ScalarField>,
         builder: &mut ProofBuilder<'_, C, R, B>,
-    ) -> Result<(C::HostCurve, PointsWitness<C::HostCurve, C::Profile>)> {
+    ) -> Result<(
+        C::HostCurve,
+        Option<PointsWitness<C::HostCurve, C::Profile>>,
+    )> {
         assert_eq!(points.len(), NumPoints::<C::Profile>::len());
-
-        let witness = PointsWitness::<C::HostCurve, C::Profile>::new(beta_endo, points);
 
         let endoscalar_rx =
             <EndoscalarStage as StageExt<C::ScalarField, R>>::rx(endoscalar_alpha, beta_endo)?;
         if C::Profile::FOLD_PAGES.is_some() {
             builder.set_nested_endoscalar_rx(endoscalar_rx);
-            return Ok((
-                *witness.interstitials.last().expect("walk endpoint"),
-                witness,
-            ));
+            let witness = CAPTURE_STEPS
+                .then(|| PointsWitness::<C::HostCurve, C::Profile>::new(beta_endo, points));
+            return Ok((walk_endpoint(beta_endo, points), witness));
         }
+        let witness = PointsWitness::<C::HostCurve, C::Profile>::new(beta_endo, points);
         let points_rx = <PointsStage<C::HostCurve, C::Profile> as StageExt<C::ScalarField, R>>::rx(
             points_alpha,
             &witness,
@@ -452,7 +470,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             .interstitials
             .last()
             .expect("every walk has at least one interstitial");
-        Ok((p_commitment, witness))
+        Ok((p_commitment, Some(witness)))
     }
 
     /// Runs the native endoscaling over the committed inputs: walks them
@@ -463,7 +481,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
     /// Shared by `compute_p` (in `fuse/_10_p.rs`) and
     /// [`dummy_proof`](Self::dummy_proof), like
     /// [`compute_endoscaling`](Self::compute_endoscaling) on the nested side.
-    pub(crate) fn compute_native_endoscaling<RNG: rand::CryptoRng>(
+    pub(crate) fn compute_native_endoscaling<const CAPTURE_STEPS: bool, RNG: rand::CryptoRng>(
         &self,
         rng: &mut RNG,
         beta_endo: Uendo,
@@ -471,21 +489,25 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         builder: &mut ProofBuilder<'_, C, R, B>,
     ) -> Result<(
         C::NestedCurve,
-        native_points::WalkWitness<C::NestedCurve, C::Profile>,
+        Option<native_points::WalkWitness<C::NestedCurve, C::Profile>>,
     )> {
         use native_points::{WalkStage, WalkWitness};
 
+        let points = inputs.walk();
+        if C::Profile::FOLD_PAGES.is_some() && !CAPTURE_STEPS {
+            return Ok((walk_endpoint(beta_endo, &points), None));
+        }
         let walk = WalkWitness::new(
             beta_endo,
             crate::internal::endoscalar::PointsWitness::<
                 C::NestedCurve,
                 native::NumPoints<C::Profile>,
                 native::Endoscalings<C::Profile>,
-            >::new(beta_endo, &inputs.walk()),
+            >::new(beta_endo, &points),
         );
 
         if C::Profile::FOLD_PAGES.is_some() {
-            return Ok((walk.p(), walk));
+            return Ok((walk.p(), Some(walk)));
         }
         let walk_rx = <WalkStage<C::NestedCurve, C::Profile> as StageExt<C::CircuitField, R>>::rx(
             Blind::random(rng),
@@ -542,6 +564,6 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         builder.set_native_endoscaling_step_rxs(step_rxs);
 
         let p_commitment = walk.p();
-        Ok((p_commitment, walk))
+        Ok((p_commitment, Some(walk)))
     }
 }

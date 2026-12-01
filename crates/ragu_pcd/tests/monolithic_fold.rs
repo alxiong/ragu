@@ -38,8 +38,6 @@ impl ragu_pcd::profile::Profile for Monolithic {
     const NATIVE_EXTENSION: usize = 0;
     const NESTED_EXTENSION: usize = 0;
     const FOLD_PAGES: Option<[usize; 2]> = Some([16, 15]);
-    const NATIVE_FOLD_ENDS: &'static [u8] = &[10];
-    const NESTED_FOLD_ENDS: &'static [u8] = &[2];
 }
 
 #[test]
@@ -76,21 +74,31 @@ fn recursive_monolithic_proof() -> Result<()> {
 fn monolithic_cost() -> Result<()> {
     use ragu_pcd::profile::{Aggregator, Profiled, ProfiledCycle};
     fn size<C: ProfiledCycle>(params: &C::Params, counts: [usize; 2]) -> Result<()> {
-        for report in ragu_pcd::profile::paging::size_monolithic_fold::<C, WalletRank, 19>(
-            params, 3, counts, true,
-        )? {
+        for (side, report) in
+            ["native", "nested"]
+                .into_iter()
+                .zip(ragu_pcd::profile::paging::size_monolithic_fold::<
+                    C,
+                    WalletRank,
+                    19,
+                >(params, 3, counts, true)?)
+        {
             println!(
-                "{} own {} reserved {} proposed {} checked {:?} fewest {:?}",
-                report.name,
-                report.own,
-                report.gates - report.own,
-                report.count.num_pages(),
-                report.pages.as_ref().map(|(_, p)| p.slots),
+                "{side} proposed {:?}, fewest {:?}",
+                report.pages.as_ref().map(|(_, p)| (p.pages.len(), p.slots)),
                 report.fewest
             );
+            assert!(report.fewest.is_some());
         }
         Ok(())
     }
-    size::<Pasta>(ragu_pcd::pasta::baked(), [13, 12])?;
-    size::<Profiled<Pasta, Aggregator<19>>>(ragu_pcd::pasta::baked_aggregator(), [60, 60])
+    use ragu_pcd::profile::Profile;
+    size::<Pasta>(
+        ragu_pcd::pasta::baked(),
+        ragu_pcd::profile::Standard::FOLD_PAGES.unwrap(),
+    )?;
+    size::<Profiled<Pasta, Aggregator<19>>>(
+        ragu_pcd::pasta::baked_aggregator(),
+        Aggregator::<19>::FOLD_PAGES.unwrap(),
+    )
 }

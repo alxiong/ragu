@@ -1,6 +1,6 @@
 # Fuse pager benchmark and iteration log
 
-At width 19 the current build verifies Standard with **25 Fuse pages and 5,952 compressed bytes**, and Aggregator with **85 Fuse pages and 17,600 compressed bytes**. [Registered page counts and gate costs](#4-select-the-shared-width-partition-at-the-new-recursive-shape)
+At width 19, the monolithic Standard fold verifies with **24 Fuse pages and 5,920 compressed bytes**. The monolithic Aggregator verifies with **138 Fuse pages and 19,296 bytes**. The preceding constituent-page implementation used 25 and 85 pages respectively. [Monolithic measurements](#7-page-the-arithmetic-of-one-fold-per-field)
 
 Rank 14, 19 header fields and three application steps. The starting point on `fuse-pager` is `a357eb25`. The comparison is the last packing commit measured in [PR #1045](https://github.com/tachyon-zcash/ragu/pull/1045), `bdc205952`. Standalone walks count only dedicated walk pages. A fold or walk-finish circuit that absorbs a tail counts under other Fuse.
 
@@ -116,3 +116,26 @@ The rank-14 gate limit is **4,095** on both sides. With ten endoscalings per ste
 Each hoisted scalar multiplication takes 433 gates. Adding the next input point takes three more, and folding its denominator into the shared nonzero check takes one. Discharging that check once gives `10 × (433 + 3 + 1) + 1 = 4,371` gates before any stage or SYSTEM gate. The digit products shared by all ten scalings are already hoisted. Each scaling operates on a new accumulator. Standard and Aggregator use the same arithmetic and rank, so even a free stage path would leave both profiles **277 gates over budget** once the SYSTEM gate is included. A replacement walk gadget would have to save at least that much for ten, or 462 native and 477 nested gates on the measured Standard paths. The production recipe and the verified numbers in iteration 4 still apply.
 
 Reproduce with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager ten_walk_budget -- --ignored --nocapture`. [Hoisted multiplication](crates/ragu_primitives/src/endoscalar.rs) · [Native walk](crates/ragu_pcd/src/internal/native/circuits/endoscaling_step.rs) · [Nested walk](crates/ragu_pcd/src/internal/shared/endoscalar.rs)
+
+### 7. Page the arithmetic of one fold per field
+
+The [native program](crates/ragu_pcd/src/internal/native/fold.rs) squeezes one transcript, checks the child claims, accumulates the challenge generators and walks the full commitment batch. The [nested program](crates/ragu_pcd/src/internal/nested/fold.rs) walks the bridge commitments themselves and exports its accumulator. Each program is recorded once per candidate layout. Registering either built-in profile inserts only the checked intermediate pages and one export page per field. The number of scalings in a former walk step and the old scalar groups supply no arithmetic boundaries.
+
+| Rank 14, width 19, three application steps | Standard #1045 | Standard monolith | Aggregator #1045 | Aggregator monolith |
+|---|---:|---:|---:|---:|
+| Native Fuse pages | — | 13 | — | 70 |
+| Nested Fuse pages | — | 11 | — | 68 |
+| **Total Fuse** | **18** | **24** | **76** | **138** |
+| Decompression pages | 0 | 0 | 93 | 111 |
+| **Fuse plus decompression** | **18** | **24** | **169** | **249** |
+| **Compressed proof bytes, including the envelope** | **5,760** | **5,920** | **16,800** | **19,296** |
+
+The #1045 totals come from its [PR description](https://github.com/tachyon-zcash/ragu/pull/1045). The new columns count the registered cuts and encode the verified parent proofs. The run seeds and rerandomizes a Standard proof, decompresses it into Aggregator, and verifies both uncompressed and compressed forms on both fields' registries. Against iteration 4, Standard saved one page and 32 bytes. Aggregator added 53 pages and 1,696 bytes.
+
+**Cuts tried.** A narrow Standard cut of 12 native and 11 nested pages verified at width 19 in 5,888 bytes. At width 195 the native source needed 39,654 arithmetic gates and twelve pages had room for 39,348, before accounting for indivisible calls. The 13/11 cut registered at width 195. On Aggregator the first fully verified 80/84 cut encoded to 20,128 bytes. Reusing the nested points reservation for generated carries allowed a smaller recursive shape. The 70/68 cut saved 26 pages and 832 bytes against that first cut.
+
+**What the census chooses.** For a given profile and header width it compares synthesis order with two orders that move gates next to their uses. In each order it considers every boundary that preserves a routine invocation, minimizes the sum of the boundary carry costs, and then counts the distinct linear forms actually carried. It re-records the physical equations, routine calls and public outputs. Two cuts of the same width-19 Standard inputs, 16/15 and 17/16, both registered in empty registries. They covered the same 38,560 native and 33,803 nested source gates, including source reservations. The nested cuts used 27 and 28 different carry slots respectively.
+
+**Why Aggregator grew.** Each page currently reserves the full chosen field path. The first 80/84 Aggregator census counted 1,215 native and 1,691 nested reserved source gates, including SYSTEM, against the 4,095-gate limit. The native appended carry bank used another 512 gates. The nested relocation recovers the 256 gates an appended bank would have occupied on every nested page. A large fraction of each page is still dedicated to stage addresses. More pages also mean more child commitments and therefore more arithmetic in the opposite field. The old constituent pages could end on a shorter branch. The remaining scheduling question is how much of that advantage a checked planner can recover by choosing a different terminal for each arithmetic page. The ten-complete-scaling lower bound in iteration 6 still applies.
+
+Reproduce the width-19 comparison with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager benchmark_width_19 -- --ignored --nocapture`. Reproduce the two cuts at fixed recursive dimensions with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test monolithic_fold two_cuts_of_the_monolithic_fold -- --nocapture`.

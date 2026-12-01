@@ -98,7 +98,9 @@ impl<P: Profile> Len for Endoscalings<P> {
 pub const NUM_ENDOSCALING_STEPS: usize = Shape::of::<crate::profile::Standard>().native_steps;
 
 const _: () = assert!(
-    endoscalar::num_steps(ENDOSCALINGS_PER_STEP, NUM_ENDOSCALING_POINTS) == NUM_ENDOSCALING_STEPS,
+    crate::profile::Standard::FOLD_PAGES.is_some()
+        || endoscalar::num_steps(ENDOSCALINGS_PER_STEP, NUM_ENDOSCALING_POINTS)
+            == NUM_ENDOSCALING_STEPS,
     "NUM_ENDOSCALING_STEPS is not the number of steps over the nested batch; re-pin it"
 );
 

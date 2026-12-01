@@ -593,7 +593,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         let nested_challenges =
             self.commit_nested_challenges(nested_challenges_witness, pre_beta, &mut builder)?;
 
-        let (points, native_points, native_walk) = self.compute_p(
+        let (points, native_points, native_walk) = self.compute_p::<false, _>(
             rng,
             beta_endo,
             &left,
@@ -629,7 +629,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             &query_witness,
             &eval_witness,
             &native_points,
-            &native_walk,
+            native_walk.as_ref(),
             source,
             &mut builder,
         )?;
@@ -675,7 +675,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         self.compute_nested_internal_circuits(
             rng,
             beta_endo,
-            &points,
+            points.as_ref(),
             &nested_preamble,
             &nested_s_prime_witness,
             &nested_inner_error_witness,

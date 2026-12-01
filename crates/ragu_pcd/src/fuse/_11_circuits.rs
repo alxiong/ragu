@@ -43,7 +43,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         query_witness: &native::stages::query::Witness<C>,
         eval_witness: &native::stages::eval::Witness<C>,
         native_points: &NativeInputs<C>,
-        native_walk: &NativeWalk<C>,
+        native_walk: Option<&NativeWalk<C>>,
         source: Option<&Source<'params, C, R, B>>,
         builder: &mut ProofBuilder<'_, C, R, B>,
     ) -> Result<()> {
@@ -236,7 +236,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
                 || native::circuits::bind_endoscalar::Witness {
                     unified: unified.duplicate(),
                     inputs: native_points,
-                    walk: native_walk,
+                    walk: native_walk.expect("constituent walk witness"),
                 },
                 &mut *rng,
             )?;
@@ -290,7 +290,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
         &self,
         rng: &mut RNG,
         nested_endoscalar: Uendo,
-        nested_points: &nested::PointsWitness<C::HostCurve, C::Profile>,
+        nested_points: Option<&nested::PointsWitness<C::HostCurve, C::Profile>>,
         nested_preamble_witness: &nested::stages::preamble::Witness<C::HostCurve, C::Profile>,
         nested_s_prime_witness: &nested::stages::s_prime::Witness<C::HostCurve, C::Profile>,
         nested_inner_error_witness: &nested::stages::inner_error::Witness<C::HostCurve, C::Profile>,

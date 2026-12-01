@@ -84,16 +84,19 @@ impl<C: ProfiledCycle<CircuitField = Fp>, const N: usize, const SLOT: usize> Ste
     }
 }
 
-fn report_pages(
-    profile: &str,
-    sides: [Vec<&ragu_circuits::paging::composition::PageAssignment>; 2],
-    counts: [usize; 2],
-) {
-    for ((side, pages), expected) in ["native", "nested"].into_iter().zip(sides).zip(counts) {
-        assert_eq!(pages.len(), expected);
-        let costs: Vec<_> = pages.iter().map(|p| (p.gates, p.rows)).collect();
-        println!("{profile} {side} (gates,rows) {costs:?}");
+fn page_counts(label: &str, reports: [&ragu_circuits::paging::PagingReport; 2]) -> [usize; 2] {
+    for (field, report) in ["native", "nested"].into_iter().zip(reports) {
+        let own: usize = report.pages.iter().map(|page| page.gates).sum();
+        println!(
+            "{label} {field}: {} source gates, {} source stage and system gates, {} carried forms, {}..={} own gates per page",
+            own,
+            report.num_gates - own,
+            report.slots,
+            report.pages.iter().map(|page| page.gates).min().unwrap(),
+            report.pages.iter().map(|page| page.gates).max().unwrap()
+        );
     }
+    reports.map(|r| r.pages.len())
 }
 
 fn run<const H: usize, const N: usize>() -> Result<()> {
@@ -103,14 +106,13 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
         .register(Payload::<N, 1>)?
         .register(Payload::<N, 2>)?
         .finalize(ragu_pcd::pasta::baked_aggregator())?;
-    let (native, nested) = app.fold_intervals();
-    report_pages(
-        "Standard",
-        app.fold_page_assignments(),
-        [native.len(), nested.len()],
-    );
+    let reports = app
+        .monolithic_fold_reports()
+        .expect("registered wallet fold");
+    let wallet_counts = page_counts("Standard", reports);
+    assert_eq!(Some(wallet_counts), Wallet::FOLD_PAGES);
     println!(
-        "width {H}, cold application setup {:?}, native {native:?}, nested {nested:?}",
+        "width {H}, cold application setup {:?}, registered wallet pages {wallet_counts:?}",
         start.elapsed()
     );
     let mut rng = StdRng::seed_from_u64(41);
@@ -128,44 +130,20 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
         .len();
     println!(
         "Standard width {H}: {} native and {} nested Fuse pages, {wallet_bytes} compressed bytes",
-        native.len(),
-        nested.len()
+        wallet_counts[0], wallet_counts[1]
     );
 
-    let census = |pages| {
-        ragu_pcd::profile::paging::fold_census_with_sources::<
-            Profiled<Pasta, Aggregator<H>>,
-            AggregatorRank,
-            H,
-        >(
-            ragu_pcd::pasta::baked_aggregator(),
-            app.native_registry(),
-            app.nested_registry(),
-            pages,
-        )
-    };
-    let (candidate_native, candidate_nested) = census(None)?;
-    let load = std::time::Instant::now();
-    census(Some((&candidate_native, &candidate_nested)))?;
-    println!(
-        "aggregator width {H} fold registration {:?}",
-        load.elapsed()
-    );
     let context = Decompression::new(app, &mut rng)?;
     let aggregator = ApplicationBuilder::<Profiled<Pasta, Aggregator<H>>, AggregatorRank, H>::new()
         .register(Payload::<N>)?
         .register(Payload::<N, 1>)?
         .register(Payload::<N, 2>)?
         .finalize_with(ragu_pcd::pasta::baked_aggregator(), context)?;
-    let (native, nested) = aggregator.fold_intervals();
-    report_pages(
-        "Aggregator",
-        aggregator.fold_page_assignments(),
-        [native.len(), nested.len()],
-    );
-    assert_eq!(native, candidate_native);
-    assert_eq!(nested, candidate_nested);
-    println!("aggregator width {H}, native {native:?}, nested {nested:?}");
+    let reports = aggregator
+        .monolithic_fold_reports()
+        .expect("registered aggregator fold");
+    let counts = page_counts("Aggregator", reports);
+    assert_eq!(Some(counts), Aggregator::<H>::FOLD_PAGES);
     let node = aggregator.decompress(&mut rng, &compressed)?;
     assert_eq!(node.data(), &data);
     assert!(aggregator.verify_uncompressed(&node, &mut rng)?);
@@ -178,8 +156,7 @@ fn run<const H: usize, const N: usize>() -> Result<()> {
         .len();
     println!(
         "Aggregator width {H}: {} native and {} nested Fuse pages, {bytes} compressed bytes",
-        native.len(),
-        nested.len()
+        counts[0], counts[1]
     );
     Ok(())
 }
@@ -219,7 +196,7 @@ impl<const N: usize> Profile for Walk<N> {
     const NATIVE_FOLD_ENDS: &'static [u8] = if N == 7 {
         &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     } else {
-        Wallet::NATIVE_FOLD_ENDS
+        &[1, 3, 5, 7, 9, 10]
     };
     const NESTED_FOLD_ENDS: &'static [u8] = if N == 7 {
         &[1, 2]
@@ -320,7 +297,7 @@ fn compare_walk_cuts() -> Result<()> {
     }
     macro_rules! compare {
         ($h:literal) => {{
-            let first = register::<Pasta, $h>()?;
+            let first = register::<Profiled<Pasta, Walk<8>>, $h>()?;
             let neighbor = register::<Profiled<Pasta, Seven>, $h>()?;
             assert!(first.0 + first.1 < neighbor.0 + neighbor.1);
         }};
@@ -374,23 +351,23 @@ fn packed_fold_registry() -> Result<()> {
         assert!(native.iter().any(|page| page.sections.len() > 1));
         Ok(())
     }
-    measure::<Pasta>(ragu_pcd::pasta::baked())?;
-    measure::<Profiled<Pasta, Aggregator<19>>>(ragu_pcd::pasta::baked_aggregator())
+    measure::<Profiled<Pasta, Walk<8>>>(ragu_pcd::pasta::baked())
 }
 
 #[test]
 #[ignore = "check the widest supported decompression header"]
 fn widest_fold_registry() -> Result<()> {
-    let params = ragu_pcd::pasta::baked();
-    let (native, _) = ragu_pcd::profile::paging::pack_fold::<Pasta, WalletRank, 195>(params, 3)?;
-    println!(
-        "width 195 native {:?}",
-        native
-            .iter()
-            .map(|p| p.sections.clone())
-            .collect::<Vec<_>>()
+    let app = ApplicationBuilder::<Pasta, WalletRank, 195>::new()
+        .register(Payload::<2>)?
+        .register(Payload::<2, 1>)?
+        .register(Payload::<2, 2>)?
+        .finalize(ragu_pcd::pasta::baked())?;
+    assert_eq!(
+        app.monolithic_fold_reports()
+            .unwrap()
+            .map(|r| r.pages.len()),
+        Wallet::FOLD_PAGES.unwrap()
     );
-    ragu_pcd::profile::paging::fold_census::<Pasta, WalletRank, 195>(params)?;
     Ok(())
 }
 

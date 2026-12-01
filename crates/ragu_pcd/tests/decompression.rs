@@ -1686,21 +1686,15 @@ mod aggregator {
     fn the_fuse_fits_at_the_aggregator_rank() {
         let standard = Shape::of::<Standard>();
         let shape = Shape::of::<P>();
-        // The extension's polynomials, the online batch's three stages and its
-        // helper's, the pages' and their carry stages', and the walk's, each
-        // step with its pages.
-        use crate::profile::paging::{added, rxs};
+        // Each registered fold page contributes exactly one trace.
         assert_eq!(
             shape.native_rx,
             standard.native_rx
                 + P::NATIVE_EXTENSION
                 + crate::profile::online::stages::RXS
-                + rxs(&P::PAGE_COUNTS, false)
-                + shape.native_steps * (1 + added(P::PAGE_COUNTS.endoscaling_step))
-                - standard.native_steps
+                + P::FOLD_PAGES.unwrap()[0]
+                - Standard::FOLD_PAGES.unwrap()[0]
         );
-        // The nested walk folds more points with the Standard profile's
-        // step size, so it takes more steps.
         assert!(shape.nested_points > standard.nested_points);
         assert!(shape.nested_steps > standard.nested_steps);
 

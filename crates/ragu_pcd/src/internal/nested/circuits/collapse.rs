@@ -127,6 +127,7 @@ use crate::{
 fn enforce_walked_points<'dr, D, C, P>(
     dr: &mut D,
     stages: &common::Loaded<'dr, D, C, P>,
+    points: &crate::internal::nested::Points<'dr, D, C, P>,
 ) -> Result<()>
 where
     D: Driver<'dr, F = C::Base>,
@@ -134,7 +135,6 @@ where
     P: Profile,
 {
     let held = super::super::fold::batch_points(stages);
-    let points = &stages.points;
     assert_eq!(
         held.len(),
         points.inputs.len(),
@@ -181,23 +181,28 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
         dr: StageBuilder<'a, 'dr, D, R, (), Self::Last>,
         witness: DriverValue<D, Self::Witness<'source>>,
     ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, Self::Aux<'source>>>> {
-        let (dr, stages) = common::load_all(dr, &witness)?;
+        let (dr, stages, points) = common::load_inputs(dr, &witness)?;
+        let points = points.unenforced(
+            dr,
+            witness
+                .as_ref()
+                .map(|w| w.points.expect("constituent points witness")),
+        )?;
 
         super::super::fold::bind_inputs(dr, &stages)?;
         // The walk's contracts: points on the curve, and the endoscalar
         // stage's bit wires bits with its product wires the products of those
         // bits, each gadget re-emitted on the stage's wires.
-        stages.points.enforce_consistent(dr)?;
+        points.enforce_consistent(dr)?;
         stages.endoscalar.enforce_consistent(dr)?;
 
         // The walked points: each one is the copy a bridge stage holds.
-        enforce_walked_points(dr, &stages)?;
+        enforce_walked_points(dr, &stages, &points)?;
 
         let allocator = &mut Standard::new();
         let mut unified = unified::OutputBuilder::new(witness.map(|w| w.instance));
 
-        let last_interstitial = stages
-            .points
+        let last_interstitial = points
             .interstitials
             .last()
             .expect("every walk has at least one interstitial");

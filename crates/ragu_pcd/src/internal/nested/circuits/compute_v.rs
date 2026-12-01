@@ -145,7 +145,7 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
         dr: StageBuilder<'a, 'dr, D, R, (), Self::Last>,
         witness: DriverValue<D, Self::Witness<'source>>,
     ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, Self::Aux<'source>>>> {
-        let (dr, stages) = common::load_all(dr, &witness)?;
+        let (dr, stages, _) = common::load_inputs(dr, &witness)?;
 
         let mut allocator = Standard::new();
         let online = witness.as_ref().map(|w| w.online_fold.clone());

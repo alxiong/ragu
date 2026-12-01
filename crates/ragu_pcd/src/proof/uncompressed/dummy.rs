@@ -280,7 +280,12 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             self.commit_native_points_stages(&mut trivial_rng, &inputs, &mut builder)
                 .expect("trivial native points stages");
             let (commitment, _) = self
-                .compute_native_endoscaling(&mut trivial_rng, beta_endo, &inputs, &mut builder)
+                .compute_native_endoscaling::<false, _>(
+                    &mut trivial_rng,
+                    beta_endo,
+                    &inputs,
+                    &mut builder,
+                )
                 .expect("trivial native endoscaling");
             (poly, commitment)
         };
@@ -466,7 +471,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::Sel
             }
             let poly = beta_fold(&polys, lift_endoscalar(beta_endo));
             let (commitment, _) = self
-                .compute_endoscaling(
+                .compute_endoscaling::<false, _>(
                     &mut trivial_rng,
                     beta_endo,
                     &points,

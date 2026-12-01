@@ -347,10 +347,20 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
         && Self::PAGE_COUNTS.endoscaling_step.num_pages() == 1
         && Self::PAGE_COUNTS.nested_endoscaling_step.num_pages() == 1;
     /// Exclusive source-operation ends for native scalar pages. Each listed
-    /// page contributes one trace commitment to each child; walks follow.
-    const NATIVE_FOLD_ENDS: &'static [u8] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+    /// page contributes one trace commitment to each child. A monolithic
+    /// profile uses one scalar storage slot followed by the remaining page
+    /// slots. These wire-format positions do not describe arithmetic cuts.
+    const NATIVE_FOLD_ENDS: &'static [u8] = if Self::FOLD_PAGES.is_some() {
+        &[10]
+    } else {
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    };
     /// Exclusive ends for nested scalar pages after the point walk.
-    const NESTED_FOLD_ENDS: &'static [u8] = &[1, 2];
+    const NESTED_FOLD_ENDS: &'static [u8] = if Self::FOLD_PAGES.is_some() {
+        &[2]
+    } else {
+        &[1, 2]
+    };
 
     /// Prefix lengths of the nested challenge sum stored in the three native
     /// Eval point slots. The fold checks each accumulated point at the end of
@@ -915,15 +925,14 @@ pub trait Profile: Copy + Default + Eq + fmt::Debug + Send + Sync + 'static {
     /// names an output header slot at all; or if the product of the two
     /// endoscaling counts is at most four.
     fn check() -> Result<()> {
-        if let Some([native, nested]) = Self::FOLD_PAGES {
-            if native <= Self::NATIVE_FOLD_ENDS.len()
+        if let Some([native, nested]) = Self::FOLD_PAGES
+            && (native <= Self::NATIVE_FOLD_ENDS.len()
                 || nested <= Self::NESTED_FOLD_ENDS.len()
-                || Self::PAGE_COUNTS != PageCounts::WHOLE
-            {
-                return Err(ragu_core::Error::Initialization(
-                    "monolithic fold dimensions do not fit the proof layout".into(),
-                ));
-            }
+                || Self::PAGE_COUNTS != PageCounts::WHOLE)
+        {
+            return Err(ragu_core::Error::Initialization(
+                "monolithic fold dimensions do not fit the proof layout".into(),
+            ));
         }
         if Self::PACKED_FOLD && Self::PAGE_COUNTS != PageCounts::WHOLE {
             return Err(Error::Initialization(
@@ -1769,8 +1778,8 @@ pub(crate) type Source<'params, C, R, B> = <<<C as ProfiledCycle>::Profile as Pr
 pub struct Standard;
 
 impl Profile for Standard {
-    const NATIVE_FOLD_ENDS: &'static [u8] = &[1, 3, 5, 7, 9, 10];
-    const NESTED_FOLD_ENDS: &'static [u8] = &[2];
+    const FOLD_PAGES: Option<[usize; 2]> = Some([13, 11]);
+    const FOLD_CARRY: [usize; 2] = [512, 128];
     const NAME: &'static str = "standard";
     const BUILT_IN: Option<BuiltIn> = Some(BuiltIn(TypeId::of::<Self>));
     const NATIVE_EXTENSION: usize = 0;
@@ -1953,48 +1962,51 @@ impl Shape {
     /// Panics under the same conditions as [`Self::solve`]. When used in
     /// a constant layout, an invalid shape fails at compile time.
     pub const fn of<P: Profile>() -> Self {
-        let mut shape = Self::solve_with_online(
-            native::NUM_FIXED_RX - Standard::NATIVE_FOLD_ENDS.len()
-                + P::NATIVE_FOLD_ENDS.len()
-                + P::NATIVE_EXTENSION
-                + if P::NATIVE_ONLINE.is_empty() {
-                    0
-                } else {
-                    online::stages::RXS
-                }
-                + paging::rxs(&P::PAGE_COUNTS, false),
-            nested::NUM_FIXED_RX - Standard::NESTED_FOLD_ENDS.len()
-                + P::NESTED_FOLD_ENDS.len()
-                + P::NESTED_EXTENSION
-                + if P::NESTED_ONLINE.is_empty() {
-                    0
-                } else {
-                    online::stages::RXS
-                }
-                + paging::rxs(&P::PAGE_COUNTS, true),
-            P::NESTED_ONLINE.polynomials.len(),
-            P::NATIVE_ONLINE.polynomials.len(),
-            (
-                P::NATIVE_ENDOSCALINGS_PER_STEP,
-                1 + paging::added(P::PAGE_COUNTS.endoscaling_step),
-            ),
-            (
-                P::NESTED_ENDOSCALINGS_PER_STEP,
-                1 + paging::added(P::PAGE_COUNTS.nested_endoscaling_step),
-            ),
-        );
-        if let Some([native, nested]) = P::FOLD_PAGES {
-            shape.native_rx =
-                shape.native_rx - shape.native_steps + native - P::NATIVE_FOLD_ENDS.len();
-            shape.nested_rx =
-                shape.nested_rx - shape.nested_steps + nested - P::NESTED_FOLD_ENDS.len();
-            shape.native_steps = native - P::NATIVE_FOLD_ENDS.len();
-            shape.nested_steps = nested - P::NESTED_FOLD_ENDS.len();
-            shape.nested_points = nested::num_endoscaling_points(shape.native_rx)
-                + P::NATIVE_ONLINE.polynomials.len();
-            shape.native_points =
-                nested::pcs::num_batched_points(shape.nested_rx, shape.nested_online);
-        }
+        let native_inputs = native::NUM_FIXED_RX - Standard::NATIVE_FOLD_ENDS.len()
+            + P::NATIVE_EXTENSION
+            + if P::NATIVE_ONLINE.is_empty() {
+                0
+            } else {
+                online::stages::RXS
+            };
+        let nested_inputs = nested::NUM_FIXED_RX - Standard::NESTED_FOLD_ENDS.len()
+            + P::NESTED_EXTENSION
+            + if P::NESTED_ONLINE.is_empty() {
+                0
+            } else {
+                online::stages::RXS
+            };
+        let nested_online = P::NESTED_ONLINE.polynomials.len();
+        let native_online = P::NATIVE_ONLINE.polynomials.len();
+        let mut shape = if let Some([native, nested]) = P::FOLD_PAGES {
+            let native_rx = native_inputs + native;
+            let nested_rx = nested_inputs + nested;
+            Self {
+                native_rx,
+                nested_rx,
+                nested_online,
+                nested_points: nested::num_endoscaling_points(native_rx) + native_online,
+                native_points: nested::pcs::num_batched_points(nested_rx, nested_online),
+                native_steps: native - P::NATIVE_FOLD_ENDS.len(),
+                nested_steps: nested - P::NESTED_FOLD_ENDS.len(),
+                source_polynomials: 0,
+            }
+        } else {
+            Self::solve_with_online(
+                native_inputs + P::NATIVE_FOLD_ENDS.len() + paging::rxs(&P::PAGE_COUNTS, false),
+                nested_inputs + P::NESTED_FOLD_ENDS.len() + paging::rxs(&P::PAGE_COUNTS, true),
+                nested_online,
+                native_online,
+                (
+                    P::NATIVE_ENDOSCALINGS_PER_STEP,
+                    1 + paging::added(P::PAGE_COUNTS.endoscaling_step),
+                ),
+                (
+                    P::NESTED_ENDOSCALINGS_PER_STEP,
+                    1 + paging::added(P::PAGE_COUNTS.nested_endoscaling_step),
+                ),
+            )
+        };
         shape.source_polynomials =
             P::NATIVE_MESH.is_some() as usize + P::NESTED_MESH.is_some() as usize;
         shape

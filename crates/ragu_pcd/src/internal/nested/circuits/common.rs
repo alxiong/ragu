@@ -12,7 +12,10 @@
 //! with product wires the products of those bits, once for all consuming
 //! circuits.
 
-use ragu_circuits::{polynomials::Rank, staging::StageBuilder};
+use ragu_circuits::{
+    polynomials::Rank,
+    staging::{StageBuilder, StageGuard},
+};
 use ragu_core::{
     Result,
     drivers::{Driver, DriverValue},
@@ -24,7 +27,7 @@ use udon::curve::EndomorphismAffine as Affine;
 use crate::{
     internal::{
         endoscalar::EndoscalarStage,
-        nested::{Points, PointsStage, PointsWitness, stages, unified},
+        nested::{PointsStage, PointsWitness, stages, unified},
     },
     profile::{
         Profile,
@@ -40,7 +43,8 @@ pub struct Witness<'a, C: Affine, P: Profile> {
     pub online_fold: FixedVec<C::Base, Present<P, Nested, 2>>,
     pub endoscalar: Uendo,
     pub bridge_hash: C,
-    pub points: &'a PointsWitness<C, P>,
+    /// Only the constituent walk witnesses its intermediate endpoints.
+    pub points: Option<&'a PointsWitness<C, P>>,
     pub preamble: &'a stages::preamble::Witness<C, P>,
     pub s_prime: &'a stages::s_prime::Witness<C, P>,
     pub inner_error: &'a stages::inner_error::Witness<C, P>,
@@ -56,7 +60,6 @@ pub struct Witness<'a, C: Affine, P: Profile> {
 pub struct Loaded<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
     pub endoscalar: HoistedEndoscalar<'dr, D>,
     pub bridge_hash: stages::bridge_hash::Output<'dr, D, C>,
-    pub points: Points<'dr, D, C, P>,
     pub preamble: stages::preamble::Output<'dr, D, C, P>,
     pub s_prime: stages::s_prime::Output<'dr, D, C, P>,
     pub inner_error: stages::inner_error::Output<'dr, D, C, P>,
@@ -68,11 +71,16 @@ pub struct Loaded<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
     pub challenges: stages::challenges::Output<'dr, D>,
 }
 
-/// Reserves the whole stage chain and loads every stage, unenforced.
-pub fn load_all<'a, 'dr, 'source: 'dr, D, C, R, P>(
+/// Load the protocol messages. The constituent collapse can also open the
+/// returned points reservation. The monolithic walk reads the bridge directly.
+pub fn load_inputs<'a, 'dr, 'source: 'dr, D, C, R, P>(
     dr: StageBuilder<'a, 'dr, D, R, (), stages::challenges::Stage<C, R, P>>,
     witness: &DriverValue<D, Witness<'source, C, P>>,
-) -> Result<(&'a mut D, Loaded<'dr, D, C, P>)>
+) -> Result<(
+    &'a mut D,
+    Loaded<'dr, D, C, P>,
+    StageGuard<'dr, D, R, PointsStage<C, P>>,
+)>
 where
     D: Driver<'dr, F = C::Base>,
     C: Affine,
@@ -96,7 +104,6 @@ where
     let loaded = Loaded {
         endoscalar: endoscalar.unenforced(dr, witness.as_ref().map(|w| w.endoscalar))?,
         bridge_hash: bridge_hash.unenforced(dr, witness.as_ref().map(|w| w.bridge_hash))?,
-        points: points.unenforced(dr, witness.as_ref().map(|w| w.points))?,
         preamble: preamble.unenforced(dr, witness.as_ref().map(|w| w.preamble))?,
         s_prime: s_prime.unenforced(dr, witness.as_ref().map(|w| w.s_prime))?,
         inner_error: inner_error.unenforced(dr, witness.as_ref().map(|w| w.inner_error))?,
@@ -107,5 +114,5 @@ where
         eval: eval.unenforced(dr, witness.as_ref().map(|w| w.eval))?,
         challenges: challenges.unenforced(dr, witness.as_ref().map(|w| w.challenges))?,
     };
-    Ok((dr, loaded))
+    Ok((dr, loaded, points))
 }

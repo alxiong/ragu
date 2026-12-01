@@ -88,7 +88,8 @@ fn paging_adds_a_polynomial_for_each_page() {
 }
 
 #[test]
-fn standard_profile_keeps_every_internal_circuit_whole() {
+fn standard_pages_the_fold_as_one_relation() {
+    assert!(Standard::FOLD_PAGES.is_some());
     assert_eq!(Standard::PAGE_COUNTS, PageCounts::WHOLE);
 }
 

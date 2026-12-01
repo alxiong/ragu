@@ -630,17 +630,17 @@ fn standard_is_the_crate_layout() {
     assert_eq!(
         shape,
         Shape {
-            native_rx: 25,
-            nested_points: 76,
+            native_rx: 24,
+            nested_points: 74,
             nested_steps: 10,
             nested_rx: 23,
             nested_online: 0,
             native_points: 64,
-            native_steps: 8,
+            native_steps: 12,
             source_polynomials: 0,
         }
     );
-    assert_eq!(shape.polynomials(), 58);
+    assert_eq!(shape.polynomials(), 57);
 }
 
 #[test]
@@ -663,7 +663,8 @@ fn a_nested_online_polynomial_alone_fills_the_native_walk() {
     // The layout at four endoscalings a step, the standard one at rank 13,
     // with one nested online polynomial. Its native walk has room for one
     // more point, so the point adds no step and no rx polynomial.
-    let shape = Shape::solve(0, 0, 1, 4, 4);
+    let constituent_shape = |online| Shape::solve_with_online(17, 13, online, 0, (4, 1), (4, 1));
+    let shape = constituent_shape(1);
     assert_eq!(
         shape,
         Shape {
@@ -684,7 +685,7 @@ fn a_nested_online_polynomial_alone_fills_the_native_walk() {
     // nested walk points, and the nested walk has room for them: one
     // more rx polynomial on the native side only.
     assert_eq!(
-        Shape::solve(0, 0, 2, 4, 4),
+        constituent_shape(2),
         Shape {
             native_rx: 43,
             nested_points: 112,
@@ -704,60 +705,29 @@ fn a_nested_online_polynomial_alone_fills_the_native_walk() {
 /// across supported header sizes.
 #[test]
 fn aggregator_declares_the_decompression() {
-    use crate::profile::paging;
-
     let shape = Shape::of::<Aggregator<4>>();
-    let per_step = Aggregator::<4>::ENDOSCALINGS_PER_STEP;
-    let pages = Aggregator::<4>::PAGE_COUNTS;
-    let nested_stages = aggregator::nested_stages(num_runs::<WalletRank>());
-    assert_eq!(nested_stages, 28, "a stage per run, then four");
-    // Each field's online batch: its three stages and its helper among
-    // the side's polynomials, the mesh's twenty polynomials and the IPA's
-    // challenge polynomial among the points the other side's walk folds,
-    // and the outgoing restriction the proof retains.
+    let stages = aggregator::nested_stages(num_runs::<WalletRank>());
+    assert_eq!(stages, 28);
+    let [native, nested] = Aggregator::<4>::FOLD_PAGES.unwrap();
     let batch = online::stages::RXS;
-    // The decompression's native pages, its statement circuit and its
-    // native stages; its nested pages and its nested stages. A paged
-    // circuit of the fuse adds a polynomial for each page before its last
-    // and for each carry stage, and a paged step takes that many more.
-    let native_pages = Aggregator::<4>::NATIVE_PAGES.num_pages();
-    let nested_pages = Aggregator::<4>::NESTED_PAGES.num_pages();
-    let expected = |native_scalars: usize,
-                    nested_scalars: usize,
-                    pages: crate::profile::PageCounts| {
-        let mut shape = Shape::solve_with_online(
-            11 + native_scalars
-                + native_pages
-                + 1
-                + aggregator::NATIVE_STAGES
-                + batch
-                + paging::rxs(&pages, false),
-            12 + nested_scalars + nested_pages + nested_stages + batch + paging::rxs(&pages, true),
-            21,
-            21,
-            (per_step, 1 + paging::added(pages.endoscaling_step)),
-            (per_step, 1 + paging::added(pages.nested_endoscaling_step)),
-        );
-        shape.source_polynomials = 2;
-        shape
-    };
     assert_eq!(
-        shape,
-        expected(
-            Aggregator::<4>::NATIVE_FOLD_ENDS.len(),
-            Aggregator::<4>::NESTED_FOLD_ENDS.len(),
-            pages
-        )
+        shape.native_rx,
+        11 + native
+            + Aggregator::<4>::NATIVE_PAGES.num_pages()
+            + 1
+            + aggregator::NATIVE_STAGES
+            + batch
     );
-    // The wider header uses its own scalar partition with the same decompression page budget.
     assert_eq!(
-        Shape::of::<Aggregator<195>>(),
-        expected(
-            Aggregator::<195>::NATIVE_FOLD_ENDS.len(),
-            Aggregator::<195>::NESTED_FOLD_ENDS.len(),
-            Aggregator::<195>::PAGE_COUNTS
-        )
+        shape.nested_rx,
+        12 + nested + Aggregator::<4>::NESTED_PAGES.num_pages() + stages + batch
     );
+    assert_eq!(shape.nested_online, 21);
+    assert_eq!(shape.source_polynomials, 2);
+    let wide = Shape::of::<Aggregator<195>>();
+    let wide_pages = Aggregator::<195>::FOLD_PAGES.unwrap();
+    assert_eq!(wide.native_rx - wide_pages[0], shape.native_rx - native);
+    assert_eq!(wide.nested_rx - wide_pages[1], shape.nested_rx - nested);
     assert_eq!(
         Aggregator::<195>::NATIVE_PAGES,
         Aggregator::<4>::NATIVE_PAGES

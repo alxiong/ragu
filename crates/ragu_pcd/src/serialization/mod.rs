@@ -65,6 +65,9 @@
 //! Schema 6 stores scalar fold traces and their commitments in physical page
 //! order. Protocol version 3 verifies these pages and their terminal masks.
 //!
+//! Schema 7 sizes both trace vectors from the generated monolithic fold pages.
+//! The two proof representations reject the preceding layout at the envelope.
+//!
 //! Until the first release, three kinds of change regenerate the fixtures
 //! and keep the versions:
 //!

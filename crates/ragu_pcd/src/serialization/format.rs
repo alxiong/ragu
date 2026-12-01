@@ -75,8 +75,8 @@ impl PayloadKind {
         }
     }
 }
-const PROOF_SCHEMA_VERSION: u16 = 6;
-const COMPRESSED_SCHEMA_VERSION: u16 = 6;
+const PROOF_SCHEMA_VERSION: u16 = 7;
+const COMPRESSED_SCHEMA_VERSION: u16 = 7;
 // Matches the verification semantics identified by RAGU_TAG and IPA_TAG.
 const PROTOCOL_VERSION: u16 = 3;
 pub(crate) const ENVELOPE_SIZE: usize = 28;
@@ -337,22 +337,22 @@ mod tests {
         );
     }
 
-    // Version six stores and verifies the generated physical fold pages.
+    // Version seven stores the pages cut from a single fold per field.
     #[test]
-    fn schema_v6_pins_protocol_and_shape() {
+    fn schema_v7_pins_protocol_and_shape() {
         assert_eq!(crate::RAGU_TAG, b"ragu-pcd-v3");
         assert_eq!(crate::ipa::IPA_TAG, b"ragu-ipa-v3");
         assert_eq!(ragu_primitives::ENDOSCALAR_BITS, 143);
         assert_eq!(
             Shape::of::<Standard>(),
             Shape {
-                native_rx: 25,
-                nested_points: 76,
+                native_rx: 24,
+                nested_points: 74,
                 nested_steps: 10,
                 nested_rx: 23,
                 nested_online: 0,
                 native_points: 64,
-                native_steps: 8,
+                native_steps: 12,
                 source_polynomials: 0,
             }
         );
@@ -380,11 +380,11 @@ mod tests {
             Proof::<Pasta, WalletRank>::encoded_len(),
             28 + payload::<WalletRank>()
         );
-        // 58 instance points; 17 instance scalars; per side 6+2R points,
+        // 57 instance points; 17 instance scalars; per side 6+2R points,
         // 21 scalars; plus the circuit index and common envelope.
         assert_eq!(
             CompressedProof::<Pasta>::encoded_len::<WalletRank>(),
-            28 + 4 + (58 + 17 + 2 * (6 + 2 * 14 + 21)) * 32
+            28 + 4 + (57 + 17 + 2 * (6 + 2 * 14 + 21)) * 32
         );
     }
 
@@ -402,7 +402,7 @@ mod tests {
             write_envelope(kind, dims, &mut bytes);
             bytes.resize(length, 0);
             let mut old = bytes.clone();
-            old[12..14].copy_from_slice(&5u16.to_le_bytes());
+            old[12..14].copy_from_slice(&6u16.to_le_bytes());
             assert!(matches!(
                 open(&old, kind, Some(TestRank::RANK)),
                 Err(Error::Invalid {

@@ -283,11 +283,16 @@ impl<const HEADER_SIZE: usize> Aggregator<HEADER_SIZE> {
 }
 
 impl<const HEADER_SIZE: usize> Profile for Aggregator<HEADER_SIZE> {
-    const NATIVE_FOLD_ENDS: &'static [u8] = if HEADER_SIZE <= 50 {
-        &[1, 3, 4, 5, 7, 9, 10]
+    // Each tier is checked against its own child commitments. Wider
+    // native header messages reserve more gates before the page trace.
+    const FOLD_PAGES: Option<[usize; 2]> = Some(if HEADER_SIZE <= 19 {
+        [70, 68]
+    } else if HEADER_SIZE <= 50 {
+        [74, 72]
     } else {
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    };
+        [88, 82]
+    });
+    const FOLD_CARRY: [usize; 2] = [1024, 512];
     const NAME: &'static str = AGGREGATOR_NAME;
     const BUILT_IN: Option<BuiltIn> = Some(BuiltIn(TypeId::of::<Self>));
     // The pages, the statement circuit and the stages on the native side;

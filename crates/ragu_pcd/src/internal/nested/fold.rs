@@ -192,7 +192,7 @@ impl<C: Affine, R: Rank, P: Profile, Carry: Len> MultiStageCircuit<C::Base, R>
         builder: StageBuilder<'a, 'dr, D, R, (), Self::Last>,
         witness: DriverValue<D, Self::Witness<'s>>,
     ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, Self::Aux<'s>>>> {
-        let (dr, inputs) = common::load_all(builder, &witness)?;
+        let (dr, inputs, _) = common::load_inputs(builder, &witness)?;
         bind_inputs(dr, &inputs)?;
         inputs.endoscalar.enforce_consistent(dr)?;
 

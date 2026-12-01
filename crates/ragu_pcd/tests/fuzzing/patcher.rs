@@ -83,10 +83,7 @@ use ragu_core::{
     drivers::emulator::Emulator,
     maybe::{Always, Maybe, MaybeKind},
 };
-use ragu_primitives::{
-    GadgetExt, Point, Uendo, extract_endoscalar,
-    vec::{CollectFixed, Len},
-};
+use ragu_primitives::{GadgetExt, Point, Uendo, extract_endoscalar, vec::CollectFixed};
 use rand::CryptoRng;
 use udon::field::Field;
 
@@ -96,7 +93,7 @@ use crate::{
     internal::{
         endoscalar::EndoscalarStage,
         native::{self, online, stages::points as native_points, total_circuit_counts},
-        nested::{self, EndoscalingStep, EndoscalingStepWitness, NumSteps, PointsStage},
+        nested::{self, EndoscalingStep, EndoscalingStepWitness, PointsStage},
         transcript::{
             ChallengeAlpha, ChallengeMu, ChallengeMuPrime, ChallengePreBeta, ChallengeU,
             ChallengeW, ChallengeX, ChallengeY, ChallengeZ, Transcript,
@@ -694,7 +691,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         let nested_challenges =
             self.commit_nested_challenges(nested_challenges_witness, pre_beta, &mut builder)?;
 
-        let (points_witness, native_points, native_walk) = self.compute_p(
+        let (points_witness, native_points, native_walk) = self.compute_p::<true, _>(
             rng,
             beta_endo,
             &left,
@@ -710,6 +707,8 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             &mut builder,
         )?;
 
+        let points_witness = points_witness.expect("requested constituent stage values");
+        let native_walk = native_walk.expect("requested constituent stage values");
         builder.set_w(w.take());
         builder.set_y(y.take());
         builder.set_z(z.take());
@@ -1153,7 +1152,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             bind_endoscalar_witness,
         )?;
 
-        for step in 0..native::NumSteps::<C::Profile>::len() {
+        for step in 0..native_walk.interstitials.len() {
             let circuit = native::circuits::endoscaling_step::Circuit::<C, R>::new(step);
             let spec = CircuitSpec {
                 name: format!("native_endoscaling_step_{step}"),
@@ -1189,7 +1188,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         ]
         .concat();
 
-        for step in 0..NumSteps::<C::Profile>::len() {
+        for step in 0..points_witness.interstitials.len() {
             let circuit =
                 MultiStage::new(EndoscalingStep::<C::HostCurve, R, C::Profile>::new(step));
             let spec = CircuitSpec {
@@ -1314,7 +1313,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
                 },
                 endoscalar: beta_endo,
                 bridge_hash: own_o1,
-                points: &points_witness,
+                points: Some(&points_witness),
                 preamble: &nested_preamble,
                 s_prime: &nested_s_prime_witness,
                 inner_error: &nested_inner_error_witness,
