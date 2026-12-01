@@ -54,3 +54,33 @@ At commit `6068bd56`, reproduce this row with `cargo test --profile fast-test --
 Each child carries one polynomial and one commitment per physical page. The fixed-point solver uses those counts to size both walks. Native final masks are registered only when a page uses their terminal. The compact five-page native scalar cut produced 13 native and 11 nested Standard Fuse pages at width 19. Its verified compressed Standard proof encoded to **5,920 bytes**, including the envelope. Aggregator at width 19 used 44 native and 41 nested Fuse pages and encoded to **17,600 bytes** after decompression, recompression and verification. These first recursive measurements used one registered application step. At width 4 a recursive wallet proof also passed compression, Aggregator decompression and uncompressed verification.
 
 The same five-page cut exceeded the gate budget at width 195. The wide-header census found six native scalar pages. Since Standard uses one recursive proof shape across widths, the next iteration takes the six-page cut and rechecks the narrow widths.
+
+### 4. Select the shared-width partition at the new recursive shape
+
+Standard and Aggregator use the native and nested fold sources in iteration 1. Setup inserts the replay program for each selected page into the Fuse registry and checks the number of entries it added. The proof, child opening lists, compression and decompression all use those physical slots. The individual source operations add zero further Fuse circuits. Stage masks and application steps occupy separate registry entries. The Aggregator's decompression pages implement another relation.
+
+The Standard profile selects the six native scalar groups from the width-195 census. Registration passed at width 195. At widths 4, 19 and 50 the resulting eight native and ten nested walk pages use eight endoscalings per full page. Moving to nine at its own recursive shape costs 4,123 native gates and 4,138 nested gates. The available budget is 4,095.
+
+At width 19 the native scalar groups cost 1,165, 2,121, 2,842, 3,246, 2,514 and 780 gates in source order. The 780-gate group authenticates walk inputs in the points branch. The next operation uses the walk witness in a different proving round. The census currently combines consecutive whole gadgets, selects a terminal along the declared stage tree, and respects those witness rounds. This leaves capacity that a search over finer arithmetic boundaries or different stage parents could use.
+
+Reproduce the production comparison with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager benchmark_width_19 -- --ignored --nocapture`. It registers three application steps, seeds and rerandomizes a wallet proof, checks both proof forms, decompresses into an Aggregator proof, and checks both forms again. The reported byte lengths come from the encoded compressed proofs, including the 28-byte envelope.
+
+| Width 19, three application steps | Standard baseline | Standard selected cut | Aggregator baseline | Aggregator selected cut |
+|---|---:|---:|---:|---:|
+| Native scalar pages | 10 | 6 | 10 | 7 |
+| Native walk pages | 9 | 8 | 37 | 37 |
+| Nested walk pages | 11 | 10 | 40 | 39 |
+| Nested scalar pages | 2 | 1 | 2 | 2 |
+| **Total Fuse** | **32** | **25** | **89** | **85** |
+| Decompression pages | 0 | 0 | 111 | 111 |
+| Fuse plus decompression | 32 | 25 | 200 | 196 |
+| **Compressed proof bytes with envelope** | **6,176** | **5,952** | **17,728** | **17,600** |
+
+Both profiles passed end-to-end at widths 4, 19 and 50. Against PR #1045 at width 19, Standard uses seven more Fuse pages and 192 more proof bytes. Aggregator uses nine more Fuse pages and 800 more proof bytes. Decompression also accounts for 18 more Aggregator pages in this branch than in #1045.
+
+| Gates per registered Fuse page at width 19 | Standard | Aggregator |
+|---|---|---|
+| Native scalar pages, in order | 1,165 / 2,121 / 2,842 / 3,246 / 2,514 / 780 | 1,332 / 3,435 / 3,601 / 2,129 / 3,660 / 2,928 / 1,737 |
+| Native walk, largest / last | 3,689 / 3,252 | 3,950 / 3,076 |
+| Nested scalar pages, in order | 1,991 | 3,782 / 3,616 |
+| Nested walk, largest / last | 3,704 / 1,519 | 3,970 / 3,970 |
