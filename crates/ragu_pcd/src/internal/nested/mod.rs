@@ -791,11 +791,12 @@ pub mod stages {
 ///
 /// Circuits are registered as internal to ensure they occupy prefix indices
 /// before application steps.
-pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
+pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank>(
     mut registry: RegistryBuilder<'params, C::ScalarField, R>,
     params: &'params C::Params,
     source_tag: Option<C::ScalarField>,
     source_domain: Option<u32>,
+    selection: crate::profile::paging::Selection,
 ) -> Result<(
     RegistryBuilder<'params, C::ScalarField, R>,
     crate::profile::paging::Plans<C::ScalarField>,
@@ -840,7 +841,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
     ]
     .into_iter()
     .unzip();
-    pages.source::<C>(&stages, None)?;
+    pages.source::<C>(&stages, None, selection)?;
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::nested_extension_pages::<C::Base, R>(params)?)?;

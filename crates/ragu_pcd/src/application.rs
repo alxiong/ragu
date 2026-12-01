@@ -496,6 +496,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: Selectable
                 self.stage_size,
                 native_tag,
                 native_domain,
+                crate::profile::paging::Selection::Profile,
             )?;
 
         // Then, register internal steps. `Bootstrap` is registered directly
@@ -540,6 +541,7 @@ impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: Selectable
             params,
             nested_tag,
             nested_domain,
+            crate::profile::paging::Selection::Profile,
         )?;
 
         // TODO: In terms of how it currently works, `finalize` builds the

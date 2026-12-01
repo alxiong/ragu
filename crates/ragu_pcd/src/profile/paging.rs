@@ -71,6 +71,7 @@ use rand::CryptoRng;
 use udon::field::Field;
 
 mod recipe;
+pub(crate) use recipe::Selection;
 mod targets;
 
 use super::{Extension, ExtensionRxs, PageCount, PageCounts, Profile, Registration, online};
@@ -684,7 +685,7 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
 /// extension slots they take, which come after every circuit.
 pub struct Registrar<'params, F: Field, R: Rank> {
     source: Option<Source<F, R>>,
-    recipe: Option<recipe::Recipe>,
+    recipe: recipe::Layout,
     registered: Vec<Circuit>,
     check_targets: fn(&[Circuit]) -> Result<()>,
     loaded: fn(Circuit) -> Result<Vec<StageId>>,
@@ -916,7 +917,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         }
         Registrar {
             source: None,
-            recipe: None,
+            recipe: recipe::Layout::Source,
             registered: Vec::new(),
             check_targets: if nested {
                 targets::nested::<P>
@@ -963,9 +964,10 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         &mut self,
         stages: &[Declaration],
         shape: Option<(usize, u32)>,
+        selection: Selection,
     ) -> Result<()> {
-        self.recipe = recipe::Recipe::select::<C, R>(shape);
-        if let Some(recipe) = &self.recipe {
+        self.recipe = recipe::Layout::select::<C, R>(selection, shape);
+        if let recipe::Layout::Packed(recipe) = &self.recipe {
             ragu_circuits::paging::regular::check_canonical_stages::<R>(&recipe.parents(), stages)?;
         }
         self.source = Some(Source::new(stages)?);
@@ -1027,8 +1029,8 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         (self.check_targets)(&self.registered)?;
         if self
             .recipe
-            .as_ref()
-            .is_some_and(|r| r.len() != self.plans.intervals.len())
+            .len()
+            .is_some_and(|count| count != self.plans.intervals.len())
         {
             return Err(Error::Initialization(
                 "fold has fewer pages than its recipe".into(),
@@ -1105,9 +1107,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         let compiled = if let Some(source) = &mut self.source {
             let pin = self
                 .recipe
-                .as_ref()
-                .map(|r| r.page(self.plans.intervals.len(), which.target()))
-                .transpose()?;
+                .page(self.plans.intervals.len(), which.target())?;
             let (interval, compiled) =
                 source.section(&circuit, &(self.loaded)(which)?, !S::PAGED, pin)?;
             self.plans.intervals.push(interval);
@@ -1461,10 +1461,46 @@ impl<F: Field, R: Rank> Prover<F, R> {
 pub fn fold_census<C: super::ProfiledCycle, R: Rank, const H: usize>(
     params: &C::Params,
 ) -> Result<(Vec<Interval>, Vec<Interval>)> {
+    census::<C, R, H>(params, Selection::Record, Selection::Record)
+}
+
+/// Expand a proposed pair of page tables at this candidate's own recursive
+/// dimensions. Check the emitted relations, public targets and proof claims.
+///
+/// # Errors
+/// Returns the registration diagnostic for an unrepresentable cut or shape.
+#[cfg(feature = "test-utils")]
+pub fn check_fold_cut<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+    native: &[Interval],
+    nested: &[Interval],
+) -> Result<()> {
+    census::<C, R, H>(
+        params,
+        Selection::Candidate(native.to_vec()),
+        Selection::Candidate(nested.to_vec()),
+    )
+    .map(|_| ())
+}
+
+#[cfg(feature = "test-utils")]
+fn census<C: super::ProfiledCycle, R: Rank, const H: usize>(
+    params: &C::Params,
+    native: Selection,
+    nested: Selection,
+) -> Result<(Vec<Interval>, Vec<Interval>)> {
     let domain = native::total_circuit_counts::<C::Profile>(1).1;
-    let (_, native) =
-        native::register_all::<C, R, H>(RegistryBuilder::new(), params, domain, 0, None, None)?;
-    let (_, nested) = nested::register_all::<C, R>(RegistryBuilder::new(), params, None, None)?;
+    let (_, native) = native::register_all::<C, R, H>(
+        RegistryBuilder::new(),
+        params,
+        domain,
+        0,
+        None,
+        None,
+        native,
+    )?;
+    let (_, nested) =
+        nested::register_all::<C, R>(RegistryBuilder::new(), params, None, None, nested)?;
     Ok((native.intervals, nested.intervals))
 }
 

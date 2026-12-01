@@ -153,11 +153,28 @@ fn compare_walk_cuts() -> Result<()> {
         let now = std::time::Instant::now();
         let (native, nested) =
             ragu_pcd::profile::paging::fold_census::<C, WalletRank, H>(ragu_pcd::pasta::baked())?;
+        let recorded = now.elapsed();
+        let load = std::time::Instant::now();
+        ragu_pcd::profile::paging::check_fold_cut::<C, WalletRank, H>(
+            ragu_pcd::pasta::baked(),
+            &native,
+            &nested,
+        )?;
         println!(
-            "{} width {H} fold registration {:?}\n{}",
+            "{} width {H} candidate recording {recorded:?}, fold registration {:?}\n{}",
             C::Profile::NAME,
-            now.elapsed(),
+            load.elapsed(),
             ragu_pcd::profile::paging::format_fold_recipe::<C::Profile>(&native, &nested)?
+        );
+        let mut changed = native.clone();
+        changed[0].terminal = u16::MAX;
+        assert!(
+            ragu_pcd::profile::paging::check_fold_cut::<C, WalletRank, H>(
+                ragu_pcd::pasta::baked(),
+                &changed,
+                &nested
+            )
+            .is_err()
         );
         Ok((native.len(), nested.len()))
     }

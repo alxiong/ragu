@@ -952,13 +952,14 @@ pub enum RxComponent {
 ///
 /// `stage_size` is the application stage's size in values, the largest any
 /// registered step stages, which fixes the layout of the application masks.
-pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>(
+pub(crate) fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize>(
     mut registry: RegistryBuilder<'params, C::CircuitField, R>,
     params: &'params C::Params,
     log2_circuits: u32,
     stage_size: usize,
     source_tag: Option<C::CircuitField>,
     source_domain: Option<u32>,
+    selection: crate::profile::paging::Selection,
 ) -> Result<(
     RegistryBuilder<'params, C::CircuitField, R>,
     crate::profile::paging::Plans<C::CircuitField>,
@@ -995,7 +996,7 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize
         input!(stages::points::AbStage<C::NestedCurve,C::Profile>, PointsAb),
         input!(stages::points::FStage<C::NestedCurve,C::Profile>, PointsF),
         input!(stages::points::WalkStage<C::NestedCurve,C::Profile>, PointsWalk),
-    ], Some((HEADER_SIZE, log2_circuits)))?;
+    ], Some((HEADER_SIZE, log2_circuits)), selection)?;
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::native_extension_pages::<C::Base, R, HEADER_SIZE>(params)?)?;

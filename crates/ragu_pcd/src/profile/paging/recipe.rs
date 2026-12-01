@@ -300,6 +300,60 @@ const NESTED_TREE: &[Parent] = &tree(0, NESTED_PARENTS);
 
 const AGG_NESTED_TREE: &[Parent] = &tree(29, NESTED_PARENTS);
 
+/// Where to obtain the page ends for one registry build. An offline recording
+/// must be able to regenerate a stale table without first accepting that table.
+pub(crate) enum Selection {
+    Profile,
+    #[cfg(feature = "test-utils")]
+    Record,
+    #[cfg(feature = "test-utils")]
+    Candidate(Vec<Interval>),
+}
+
+pub(super) enum Layout {
+    Source,
+    Packed(Recipe),
+    #[cfg(feature = "test-utils")]
+    Candidate(Vec<Interval>),
+}
+
+impl Layout {
+    pub(super) fn select<C: ProfiledCycle, R: Rank>(
+        selection: Selection,
+        shape: Option<(usize, u32)>,
+    ) -> Self {
+        match selection {
+            Selection::Profile => Recipe::select::<C, R>(shape).map_or(Self::Source, Self::Packed),
+            #[cfg(feature = "test-utils")]
+            Selection::Record => Self::Source,
+            #[cfg(feature = "test-utils")]
+            Selection::Candidate(cuts) => Self::Candidate(cuts),
+        }
+    }
+
+    pub(super) fn page(&self, index: usize, target: Target) -> Result<Option<Interval>> {
+        match self {
+            Self::Source => Ok(None),
+            Self::Packed(recipe) => recipe.page(index, target).map(Some),
+            #[cfg(feature = "test-utils")]
+            Self::Candidate(cuts) => cuts
+                .get(index)
+                .copied()
+                .map(Some)
+                .ok_or_else(|| Error::Initialization("candidate omits a fold page".into())),
+        }
+    }
+
+    pub(super) fn len(&self) -> Option<usize> {
+        match self {
+            Self::Source => None,
+            Self::Packed(recipe) => Some(recipe.entries.len()),
+            #[cfg(feature = "test-utils")]
+            Self::Candidate(cuts) => Some(cuts.len()),
+        }
+    }
+}
+
 pub(super) struct Recipe {
     entries: &'static [Entry],
     tree: &'static [Parent],
@@ -374,9 +428,5 @@ impl Recipe {
             end,
             terminal: u16::from_le_bytes([e, f]),
         })
-    }
-
-    pub(super) fn len(&self) -> usize {
-        self.entries.len()
     }
 }
