@@ -273,6 +273,10 @@ pub trait Driver<'dr>: DriverTypes<ImplWire = Self::Wire, ImplField = Self::F> +
     /// Ordinary synthesis does not emit a constraint for this annotation.
     fn bind_before(&mut self, _name: &'static str, _round: usize, _wire: &Self::Wire) {}
 
+    /// Identify the predicate supplied by the protocol's guard constructor.
+    /// The recorder matches its wire to the operand of the guarded claim.
+    fn protocol_guard(&mut self, _guard: &Self::Wire) {}
+
     /// Observe the operands of an upcoming guarded equality for translation
     /// validation. The circuit still emits the multiplication gate and rows.
     fn guarded_equality(

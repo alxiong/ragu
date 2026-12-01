@@ -2195,6 +2195,15 @@ fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result
         pages: &pages,
         routes: &[],
     };
+    let fitted = regular::first_fit(flat(Summed), &declarations, &stages, &[], &[1, 2], &[])?;
+    assert_eq!(fitted.iter().map(|p| p.end).collect::<Vec<_>>(), [11, 12]);
+    let candidate = SidePlan {
+        pages: &fitted,
+        ..recipe
+    }
+    .expand(flat(Summed), &declarations)?;
+    candidate.page::<Left>(0)?;
+    candidate.last::<Right>()?;
     let regular = recipe.expand(flat(Summed), &declarations)?;
     assert_eq!(regular.page::<Left>(0)?.binding.stages(), &[0, 1]);
     assert_eq!(regular.last::<Right>()?.binding.stages(), &[0, 2]);
@@ -2215,6 +2224,28 @@ fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result
     recipe.routes = &[Route { carry: 0, stage: 1 }];
     assert!(recipe.expand(flat(Summed), &declarations).is_err());
     Ok(())
+}
+
+#[test]
+fn first_fit_reports_an_oversized_atomic_call() {
+    // Only three fresh gates fit after this reservation. Each Squarings
+    // call needs six, independently of the total number of pages.
+    type NearlyFull = CarryStage<Fp, R, (), ConstLen<4086>>;
+    let stage = regular::StageSpec {
+        id: 5,
+        parent: None,
+        values: 4086,
+    };
+    let error = regular::first_fit(
+        flat(Called::<2>),
+        &[regular::Declaration::of::<Fp, R, NearlyFull>(5)],
+        &[stage],
+        &[],
+        &[5, 5, 5],
+        &[],
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("does not fit on page"));
 }
 
 #[test]
@@ -2314,6 +2345,11 @@ fn a_guarded_public_claim_requires_its_actual_guard_and_wire() {
             let c = Element::alloc(dr, &mut (), w.as_ref().map(|x| x.1))?;
             let folded = Element::alloc(dr, &mut (), w.map(|x| x.2))?;
             dr.public_field("c", true, core::slice::from_ref(c.wire()));
+            dr.protocol_guard(if self.private {
+                folded.wire()
+            } else {
+                bootstrap.wire()
+            });
             dr.guarded_equality(bootstrap.wire(), c.wire(), folded.wire());
             let guard = if self.swapped {
                 bootstrap
@@ -2332,6 +2368,16 @@ fn a_guarded_public_claim_requires_its_actual_guard_and_wire() {
         private: false,
     };
     assert!(check_guarded_claim(&good, "c").is_ok());
+    assert!(
+        check_guarded_claim(
+            &Claim {
+                swapped: false,
+                private: true
+            },
+            "c"
+        )
+        .is_err()
+    );
     assert_eq!(
         check_public_fields(&good, &[("c", 1)], 0, false).unwrap(),
         ["c"]

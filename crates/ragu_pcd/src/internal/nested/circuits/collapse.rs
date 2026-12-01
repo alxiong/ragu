@@ -391,6 +391,7 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
                 .base_case
                 .lift
                 .is_equal(dr, allocator, &Element::one())?;
+        dr.protocol_guard(is_base_case.wire());
         crate::internal::deadlines::enforce_fold_claim(
             dr,
             allocator,

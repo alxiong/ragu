@@ -279,6 +279,141 @@ struct Projection {
     origins: BTreeMap<u32, u32>,
 }
 
+/// Find source-order ends for a proposed sequence of terminal stages. Used
+/// offline. Registration always expands the pinned ends directly.
+///
+/// Start with the longest prefix fitting the available gates and rows after
+/// reserving ancestors, the public encoder and the registry tag. Rebuild
+/// the actual carries for the cut. If the glue does not fit, try moving
+/// one boundary to a nearby root atom. Routine interiors are never candidates.
+///
+/// # Errors
+/// Reports invalid stage roles, oversized atoms and cuts the chosen family
+/// cannot express. Each typed page must still pass its registration check.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn first_fit<F: Field, R: Rank, S: Pageable<F, R>>(
+    circuit: impl Into<Arc<MultiStage<F, R, S>>>,
+    declarations: &[Declaration],
+    stages: &[StageSpec],
+    inputs: &[InputRun],
+    terminals: &[StageId],
+    routes: &[Route],
+) -> Result<Vec<PageSpec>> {
+    use super::record::{Atom, Recording};
+    let circuit = circuit.into();
+    let hosts = banks::<R>(stages, declarations)?;
+    let body = Recording::raw_of(&*circuit)?;
+    let encoded = Recording::whole_of(&*circuit)?;
+    let output_gates = encoded
+        .num_gates
+        .checked_sub(body.num_gates)
+        .ok_or_else(|| invalid("public encoder changed the source gate count"))?;
+    let output_rows = encoded
+        .raw
+        .len()
+        .checked_sub(body.raw.len())
+        .ok_or_else(|| invalid("public encoder changed the source row count"))?;
+    let first = super::Stages::of::<F, R, S>().own_start();
+    let atoms = body
+        .atoms
+        .get(first..)
+        .ok_or_else(|| invalid("missing source inputs"))?;
+    let count = terminals.len();
+    if count == 0 || (count > 1 && count > atoms.len()) {
+        return refuse("cannot assign a source interval to each terminal".into());
+    }
+
+    // Cumulative costs include invocation-internal gates and input-only rows.
+    let mut costs = vec![(0usize, 0usize)];
+    let (mut gates, mut rows) = (0, 0);
+    for atom in atoms {
+        match *atom {
+            Atom::Gate(_) => gates += 1,
+            Atom::Row(_) => rows += 1,
+            Atom::Call(i) => {
+                gates += body.invocations[i].gates.len();
+                rows += body.invocations[i].constraints.len();
+            }
+        }
+        costs.push((gates, rows));
+    }
+    let mut rooms = Vec::with_capacity(count);
+    for (i, terminal) in terminals.iter().enumerate() {
+        let host = hosts
+            .get(terminal)
+            .ok_or_else(|| invalid("unknown census terminal"))?;
+        let last = i + 1 == count;
+        let reserved =
+            host.first_gate + host.values.div_ceil(2) + if last { output_gates } else { 0 };
+        let scaffold = if last { output_rows } else { 2 };
+        let gate_room = R::blind_gate()
+            .checked_sub(reserved)
+            .ok_or_else(|| invalid("terminal and output exceed gate budget"))?;
+        let row_room = (R::num_coeffs() - 1)
+            .checked_sub(scaffold)
+            .ok_or_else(|| invalid("public output exceeds row budget"))?;
+        rooms.push((gate_room, row_room));
+    }
+    let fits = |i: usize, start: usize, end: usize| {
+        costs[end].0 - costs[start].0 <= rooms[i].0 && costs[end].1 - costs[start].1 <= rooms[i].1
+    };
+    let mut pages = Vec::with_capacity(count);
+    let mut start = 0;
+    for (i, &terminal) in terminals.iter().enumerate() {
+        let last = i + 1 == count;
+        let limit = atoms.len() - (count - i - 1);
+        let mut end = start;
+        while end < limit && fits(i, start, end + 1) {
+            end += 1;
+        }
+        if (end == start && count > 1) || (last && end != limit) {
+            return refuse(format!(
+                "atom {end} does not fit on page {i} ending at stage {terminal}"
+            ));
+        }
+        pages.push(PageSpec {
+            terminal,
+            end: u32::try_from(end).map_err(|_| invalid("source exceeds recipe format"))?,
+            target: if last { Target::Source } else { Target::Suffix },
+        });
+        start = end;
+    }
+    let validate = |pages: &[PageSpec]| {
+        SidePlan {
+            version: VERSION,
+            stages,
+            inputs,
+            pages,
+            routes,
+        }
+        .expand(circuit.clone(), declarations)
+        .map(|_| ())
+    };
+    let Err(first_error) = validate(&pages) else {
+        return Ok(pages);
+    };
+    for i in 0..count - 1 {
+        let start = if i == 0 { 0 } else { pages[i - 1].end };
+        let end = pages[i].end;
+        let next = pages[i + 1].end;
+        for delta in [-1, 1, -2, 2, -4, 4, -8, 8] {
+            if let Some(edge) = end.checked_add_signed(delta)
+                && edge > start
+                && edge < next
+                && fits(i, start as usize, edge as usize)
+                && fits(i + 1, edge as usize, next as usize)
+            {
+                pages[i].end = edge;
+                if validate(&pages).is_ok() {
+                    return Ok(pages);
+                }
+            }
+        }
+        pages[i].end = end;
+    }
+    Err(first_error)
+}
+
 /// Expanded recipe. Source canonical inputs have one home, and each copy
 /// has one writer in a stage shared by its producer and all consumers.
 pub struct RegularPages<F: Field, R: Rank, S: Pageable<F, R>> {

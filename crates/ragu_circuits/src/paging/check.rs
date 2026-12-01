@@ -780,6 +780,9 @@ pub fn check_guarded_claim<F: Field, C: Circuit<F>>(circuit: &C, name: &str) -> 
     let [(gate, start, [base, claim, computed])] = recording.guarded.as_slice() else {
         return refuse("expected exactly one guarded fold claim".into());
     };
+    if recording.guards.as_slice() != [*base] {
+        return refuse("claim guard differs from the protocol bootstrap predicate".into());
+    }
     if !recording
         .fields
         .iter()

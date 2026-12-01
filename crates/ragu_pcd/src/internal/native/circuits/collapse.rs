@@ -263,13 +263,8 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, FP: revdot::Parameters
         // The base case leaves the folded c free below, so pin it to the
         // bootstrap step with the unit output header and padding output
         // slots here.
-        let is_base_case = preamble.is_base_case(dr, allocator)?;
-        preamble.enforce_base_case_is_bootstrap::<C::Profile>(
-            dr,
-            allocator,
-            &is_base_case,
-            &zeta,
-        )?;
+        let is_base_case =
+            preamble.enforce_base_case_is_bootstrap::<C::Profile>(dr, allocator, &zeta)?;
 
         // Get layer 1 folding challenges from the unified instance.
         let mu = unified_output.mu.read(dr, allocator)?;

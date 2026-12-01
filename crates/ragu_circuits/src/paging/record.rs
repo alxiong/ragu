@@ -136,6 +136,7 @@ pub(super) struct Recording<F> {
     pub(super) atoms: Vec<Atom>,
     pub(super) operations: Vec<Operation>,
     pub(super) deadlines: BTreeMap<(&'static str, usize), Vec<u32>>,
+    pub(super) guards: Vec<u32>,
     pub(super) guarded: Vec<(usize, usize, [u32; 3])>,
     pub(super) fields: Vec<(&'static str, bool, Vec<u32>)>,
     /// The gates the circuit allocates, the SYSTEM gate included.
@@ -318,6 +319,7 @@ impl<F: Field> Prober<F> {
                 atoms: Vec::new(),
                 operations: Vec::new(),
                 fields: Vec::new(),
+                guards: Vec::new(),
                 guarded: Vec::new(),
                 deadlines: BTreeMap::new(),
                 num_gates: 0,
@@ -400,6 +402,10 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
             .entry((name, round))
             .or_default()
             .push(*wire);
+    }
+
+    fn protocol_guard(&mut self, guard: &u32) {
+        self.recording.guards.push(*guard);
     }
 
     fn guarded_equality(&mut self, excluded: &u32, public: &u32, computed: &u32) {

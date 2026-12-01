@@ -674,9 +674,9 @@ impl<'dr, D: Driver<'dr>, C: ProfiledCycle<CircuitField = D::F>, const HEADER_SI
         &self,
         dr: &mut D,
         allocator: &mut impl Allocator<'dr, D>,
-        is_base_case: &Boolean<'dr, D>,
         zeta: &ChallengeW<Element<'dr, D>>,
-    ) -> Result<()> {
+    ) -> Result<Boolean<'dr, D>> {
+        let is_base_case = self.is_base_case(dr, allocator)?;
         let bootstrap = InternalStepIndex::Bootstrap.circuit_index::<P>()?;
         let bootstrap = Element::constant(dr, bootstrap.omega_j());
         is_base_case.conditional_enforce_equal(dr, allocator, &self.own.circuit_id, &bootstrap)?;
@@ -691,7 +691,8 @@ impl<'dr, D: Driver<'dr>, C: ProfiledCycle<CircuitField = D::F>, const HEADER_SI
             is_base_case.conditional_enforce_equal(dr, allocator, &opening.x, zeta)?;
             is_base_case.conditional_enforce_equal(dr, allocator, &opening.y, &one)?;
         }
-        Ok(())
+        dr.protocol_guard(is_base_case.wire());
+        Ok(is_base_case)
     }
 }
 
