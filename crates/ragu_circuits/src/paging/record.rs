@@ -135,6 +135,7 @@ pub(super) struct Recording<F> {
     /// Root operations in emission order, including the SYSTEM and reserved gates.
     pub(super) atoms: Vec<Atom>,
     pub(super) operations: Vec<Operation>,
+    pub(super) binding_uses: Vec<u32>,
     pub(super) deadlines: BTreeMap<(&'static str, usize), Vec<u32>>,
     pub(super) guards: Vec<u32>,
     pub(super) guarded: Vec<(usize, usize, [u32; 3])>,
@@ -321,6 +322,7 @@ impl<F: Field> Prober<F> {
                 fields: Vec::new(),
                 guards: Vec::new(),
                 guarded: Vec::new(),
+                binding_uses: Vec::new(),
                 deadlines: BTreeMap::new(),
                 num_gates: 0,
                 virtuals: Vec::new(),
@@ -397,6 +399,7 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
     const RECORD_PUBLIC_FIELDS: bool = true;
 
     fn bind_before(&mut self, name: &'static str, round: usize, wire: &u32) {
+        self.recording.binding_uses.push(*wire);
         self.recording
             .deadlines
             .entry((name, round))

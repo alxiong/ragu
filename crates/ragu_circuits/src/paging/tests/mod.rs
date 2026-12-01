@@ -2195,7 +2195,15 @@ fn sibling_pages_share_carries_only_through_their_committed_ancestor() -> Result
         pages: &pages,
         routes: &[],
     };
-    let fitted = regular::first_fit(flat(Summed), &declarations, &stages, &[], &[1, 2], &[])?;
+    let fitted = regular::first_fit(
+        flat(Summed),
+        &declarations,
+        &stages,
+        &[],
+        &[1, 2],
+        &[],
+        &Default::default(),
+    )?;
     assert_eq!(fitted.iter().map(|p| p.end).collect::<Vec<_>>(), [11, 12]);
     let candidate = SidePlan {
         pages: &fitted,
@@ -2243,6 +2251,7 @@ fn first_fit_reports_an_oversized_atomic_call() {
         &[],
         &[5, 5, 5],
         &[],
+        &Default::default(),
     )
     .unwrap_err();
     assert!(error.to_string().contains("does not fit on page"));
@@ -2404,4 +2413,105 @@ fn a_guarded_public_claim_requires_its_actual_guard_and_wire() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn a_fresh_deadline_gets_its_own_checked_copy() -> Result<()> {
+    struct Prefix;
+    impl Circuit<Fp> for Prefix {
+        type Instance<'source> = ();
+        type Witness<'source> = ();
+        type Output = Kind![Fp; ()];
+        type Aux<'source> = ();
+
+        fn instance<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            _: &mut D,
+            _: DriverValue<D, ()>,
+        ) -> Result<()> {
+            Ok(())
+        }
+
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            _: DriverValue<D, ()>,
+        ) -> Result<WithAux<(), DriverValue<D, ()>>> {
+            let u = Element::alloc(dr, &mut (), D::just(|| Fp::from(3)))?;
+            let v = Element::alloc(dr, &mut (), D::just(|| Fp::from(7)))?;
+            let sum = dr.add(|lc| {
+                lc.add(u.wire())
+                    .add_term(v.wire(), Coeff::Arbitrary(Fp::from(2)))
+            });
+            dr.bind_before("sum", 0, &sum);
+            dr.bind_before("sum", 1, &sum);
+            dr.bind_before("u", 0, u.wire());
+            Ok(WithAux::new((), D::unit()))
+        }
+    }
+    use regular::{
+        BindingSchedule, Declaration, PageSpec, Route, SidePlan, StageSpec, Target, VERSION,
+    };
+    type Root = CarryStage<Fp, R, (), ConstLen<2>>;
+    type Child = CarryStage<Fp, R, Root, ConstLen<2>>;
+    let decl = [
+        Declaration::of::<Fp, R, Root>(10),
+        Declaration::of::<Fp, R, Child>(11),
+    ];
+    let circuit = Arc::new(flat(Prefix));
+    let ends = [PageSpec {
+        end: (Recording::raw_of(&*circuit)?.atoms.len() - 1) as u32,
+        terminal: 11,
+        target: Target::Source,
+    }];
+    let mut plan = SidePlan {
+        version: VERSION,
+        stages: &[
+            StageSpec {
+                id: 10,
+                parent: None,
+                values: 2,
+            },
+            StageSpec {
+                id: 11,
+                parent: Some(10),
+                values: 2,
+            },
+        ],
+        inputs: &[],
+        pages: &ends,
+        routes: &[Route {
+            carry: 0,
+            stage: 10,
+        }],
+    };
+    let schedule = BindingSchedule {
+        requirements: &[("sum", 0, 1), ("sum", 1, 1), ("u", 0, 1)],
+        absorbs: &[(10, 0), (11, 2)],
+        squeezes: &[1, 3],
+    };
+    assert!(plan.expand(circuit.clone(), &decl).is_err());
+    let Err(error) = plan.expand_bound(circuit.clone(), &decl, &schedule) else {
+        panic!("an early sum does not bind its summand");
+    };
+    assert!(error.to_string().contains("u[0]"));
+    plan.routes = &[
+        Route {
+            carry: 0,
+            stage: 10,
+        },
+        Route {
+            carry: 1,
+            stage: 10,
+        },
+    ];
+    let pages = plan.expand_bound(circuit, &decl, &schedule)?;
+    pages.last::<Child>()?;
+    let captured = pages.capture(())?;
+    assert_eq!(captured.carry, [Fp::from(17), Fp::from(3)]);
+    assert_eq!(
+        pages.stage_values(10, &[], &captured.carry)?,
+        captured.carry
+    );
+    Ok(())
 }

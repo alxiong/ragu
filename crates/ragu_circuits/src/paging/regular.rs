@@ -88,6 +88,19 @@ pub struct Route {
     pub stage: StageId,
 }
 
+/// Transcript facts supplied by the protocol after checking the actual
+/// write or bridge link. Positions count completed messages and squeezes in
+/// one event stream. A stage can have several authenticated routes.
+#[derive(Default)]
+pub struct BindingSchedule<'a> {
+    /// Required source annotations as (name, squeeze index, component count).
+    pub requirements: &'a [(&'static str, usize, usize)],
+    /// (Stage role, position of its authenticated commitment).
+    pub absorbs: &'a [(StageId, usize)],
+    /// Event position of each named squeeze, in protocol order.
+    pub squeezes: &'a [usize],
+}
+
 /// Compact tables stored in a profile. Registration interprets exactly one cut.
 pub struct SidePlan<'a> {
     /// Recipe format version.
@@ -298,6 +311,7 @@ pub fn first_fit<F: Field, R: Rank, S: Pageable<F, R>>(
     inputs: &[InputRun],
     terminals: &[StageId],
     routes: &[Route],
+    schedule: &BindingSchedule<'_>,
 ) -> Result<Vec<PageSpec>> {
     use super::record::{Atom, Recording};
     let circuit = circuit.into();
@@ -386,7 +400,7 @@ pub fn first_fit<F: Field, R: Rank, S: Pageable<F, R>>(
             pages,
             routes,
         }
-        .expand(circuit.clone(), declarations)
+        .expand_bound(circuit.clone(), declarations, schedule)
         .map(|_| ())
     };
     let Err(first_error) = validate(&pages) else {
@@ -437,6 +451,21 @@ impl SidePlan<'_> {
         &self,
         circuit: impl Into<Arc<MultiStage<F, R, S>>>,
         declarations: &[Declaration],
+    ) -> Result<RegularPages<F, R, S>> {
+        self.expand_bound(circuit, declarations, &BindingSchedule::default())
+    }
+
+    /// Expand the layout and discharge every declared prefix obligation from
+    /// the actual input homes and checked copy definitions.
+    ///
+    /// # Errors
+    /// Also rejects missing or unexpected annotations, incomplete component
+    /// lists and a stage authenticated at or after the required squeeze.
+    pub fn expand_bound<F: Field, R: Rank, S: Pageable<F, R>>(
+        &self,
+        circuit: impl Into<Arc<MultiStage<F, R, S>>>,
+        declarations: &[Declaration],
+        schedule: &BindingSchedule<'_>,
     ) -> Result<RegularPages<F, R, S>> {
         if self.version != VERSION || self.pages.is_empty() {
             return refuse("unsupported or empty regular recipe".into());
@@ -597,18 +626,100 @@ impl SidePlan<'_> {
                 origins,
             });
         }
-        Ok(RegularPages {
+        let pages = RegularPages {
             logical,
             physical: Arc::new(physical),
             projections,
             banks,
             carry_homes,
             input_homes,
-        })
+        };
+        pages.check_bindings(schedule)?;
+        Ok(pages)
     }
 }
 
 impl<F: Field, R: Rank, S: Pageable<F, R>> RegularPages<F, R, S> {
+    fn check_bindings(&self, schedule: &BindingSchedule<'_>) -> Result<()> {
+        use super::record::Recording;
+        let pages = self.logical.pages();
+        let mut source = Recording::raw_of(&*pages.circuit)?;
+        if source.deadlines.is_empty() && schedule.requirements.is_empty() {
+            return Ok(());
+        }
+        if schedule.squeezes.windows(2).any(|w| w[0] >= w[1]) {
+            return refuse("squeeze events out of order".into());
+        }
+        let mut absorbed = BTreeMap::<StageId, usize>::new();
+        for &(role, position) in schedule.absorbs {
+            if !self.banks.contains_key(&role) || schedule.squeezes.contains(&position) {
+                return refuse("unknown stage or overlapping absorb and squeeze".into());
+            }
+            let first = absorbed.entry(role).or_insert(position);
+            *first = (*first).min(position);
+        }
+        let mut input_at = BTreeMap::new();
+        for &(stage, slot, cell) in &self.input_homes {
+            let wire = 4 * (pages.stages.spans[stage].start + slot / 2) as u32
+                + if slot.is_multiple_of(2) { 0 } else { 3 };
+            if let Some(&position) = absorbed.get(&cell.0) {
+                input_at.insert(wire, position);
+            }
+        }
+        let mut copy_at = BTreeMap::new();
+        for (form, home) in self.physical.slots.iter().zip(&self.carry_homes) {
+            if let Some(&position) = absorbed.get(&home.0) {
+                copy_at.insert(super::pager::normalized(form).2, position);
+            }
+        }
+        let owners = self
+            .physical
+            .held
+            .iter()
+            .enumerate()
+            .flat_map(|(page, gates)| gates.iter().map(move |&gate| (gate, page)))
+            .collect::<BTreeMap<_, _>>();
+        for &(name, round, count) in schedule.requirements {
+            let at = *schedule
+                .squeezes
+                .get(round)
+                .ok_or_else(|| invalid("unknown squeeze"))?;
+            let wires = source
+                .deadlines
+                .remove(&(name, round))
+                .filter(|wires| count != 0 && wires.len() == count)
+                .ok_or_else(|| {
+                    Error::Initialization(format!("missing or incomplete annotation {name}").into())
+                })?;
+            for (component, wire) in wires.into_iter().enumerate() {
+                let mut groups = BTreeMap::<usize, Vec<(u32, F)>>::new();
+                let mut ready = true;
+                for (w, c) in source.expand(vec![(wire, F::ONE)]) {
+                    if let Some(&owner) = owners.get(&(w / 4)) {
+                        groups.entry(owner).or_default().push((w, c));
+                    } else if w != ONE {
+                        ready &= input_at.get(&w).is_some_and(|&p| p < at);
+                    }
+                }
+                if !ready
+                    || groups.values().any(|terms| {
+                        !copy_at
+                            .get(&super::pager::normalized(terms).2)
+                            .is_some_and(|&p| p < at)
+                    })
+                {
+                    return refuse(format!(
+                        "{name}[{component}] is not bound before squeeze {round}"
+                    ));
+                }
+            }
+        }
+        if !source.deadlines.is_empty() {
+            return refuse("source contains an unchecked binding annotation".into());
+        }
+        Ok(())
+    }
+
     /// The assignments of fresh source gates and canonical carry expressions.
     ///
     /// # Errors

@@ -312,6 +312,8 @@ pub(super) struct Draft<F: Field> {
     /// The slots of each wire of the public output, in traversal order;
     /// their home is the last page.
     pub(super) outputs: Vec<Vec<Link<F>>>,
+    /// Definitions used by binding obligations alone, in declaration order.
+    bindings: Vec<(u32, Link<F>)>,
     /// For each routine the circuit calls, in the order of the calls, the
     /// page that calls it and the slots of each wire of its input.
     pub(super) invocations: Vec<(u32, Vec<Vec<Link<F>>>)>,
@@ -408,6 +410,9 @@ impl<F: Field> Draft<F> {
             let named = compiler.named(last, &terms, links);
             compiler.programs[last].outputs.push(coeffs(named));
             compiler.define(&terms, links);
+        }
+        for (wire, link) in &self.bindings {
+            compiler.define(&[(*wire, F::ONE)], core::slice::from_ref(link));
         }
         self.programs = compiler.programs;
         self.adds = recording.adds;
@@ -838,7 +843,7 @@ pub fn reads<F: Field, C: Circuit<F>>(
 /// the slot that carries it holds it: scaled so that its first term's
 /// coefficient is one. Gives the scale, the slot's combination and the key
 /// two constraints that name the same combination share.
-fn normalized<F: Field>(component: &[(u32, F)]) -> (F, Vec<(u32, F)>, Vec<u8>) {
+pub(super) fn normalized<F: Field>(component: &[(u32, F)]) -> (F, Vec<(u32, F)>, Vec<u8>) {
     let scale = component[0].1;
     let inverse = scale.invert().expect("expanded terms are nonzero");
     let combination: Vec<(u32, F)> = component
@@ -1359,6 +1364,37 @@ fn arrange<F: Field>(
         outputs.push(arranger.home(terms, Some(pages - 1), num_gates).1);
     }
 
+    // A deadline reads its entire expression even when no other page needs
+    // a copy. Each producer can define its part on a stage it actually loads.
+    // Reuse ordinary cross-page copies, including scaled versions of a form.
+    let mut bindings = Vec::new();
+    if owners.is_some() {
+        for &wire in &recording.binding_uses {
+            let mut groups = BTreeMap::<usize, Vec<(u32, F)>>::new();
+            for (w, c) in recording.expand(vec![(wire, F::ONE)]) {
+                if let Some(page) = arranger.page_of((w / 4) as usize) {
+                    groups.entry(page).or_default().push((w, c));
+                }
+            }
+            for (page, terms) in groups {
+                let (scale, form, key) = normalized(&terms);
+                if let Entry::Vacant(entry) = arranger.slot_keys.entry(key) {
+                    let slot = u32::try_from(arranger.slots.len()).expect("slots fit a u32");
+                    entry.insert(slot);
+                    arranger.slots.push(form);
+                    bindings.push((
+                        wire,
+                        Link {
+                            exporter: page as u32,
+                            slot,
+                            scale,
+                            defines: true,
+                        },
+                    ));
+                }
+            }
+        }
+    }
     let cuts = (0..pages - 1)
         .map(|boundary| {
             arranger
@@ -1407,6 +1443,7 @@ fn arrange<F: Field>(
         homes,
         links,
         outputs,
+        bindings,
         invocations,
         slots,
         places,
