@@ -1,6 +1,6 @@
 # Fuse pager benchmark and iteration log
 
-At width 19, the monolithic Standard fold verifies with **24 Fuse pages and 5,920 compressed bytes**. The monolithic Aggregator verifies with **138 Fuse pages and 19,296 bytes**. The preceding constituent-page implementation used 25 and 85 pages respectively. [Monolithic measurements](#7-page-the-arithmetic-of-one-fold-per-field)
+At width 19, the monolithic Standard fold verifies with **24 Fuse pages and 5,920 compressed bytes**. The monolithic Aggregator verifies with **130 Fuse pages and 19,040 bytes**. The preceding constituent-page implementation used 25 and 85 pages respectively. [Monolithic measurements](#8-let-each-nested-page-use-the-stages-it-reads)
 
 Rank 14, 19 header fields and three application steps. The starting point on `fuse-pager` is `a357eb25`. The comparison is the last packing commit measured in [PR #1045](https://github.com/tachyon-zcash/ragu/pull/1045), `bdc205952`. Standalone walks count only dedicated walk pages. A fold or walk-finish circuit that absorbs a tail counts under other Fuse.
 
@@ -139,3 +139,29 @@ The #1045 totals come from its [PR description](https://github.com/tachyon-zcash
 **Why Aggregator grew.** Each page currently reserves the full chosen field path. The first 80/84 Aggregator census counted 1,215 native and 1,691 nested reserved source gates, including SYSTEM, against the 4,095-gate limit. The native appended carry bank used another 512 gates. The nested relocation recovers the 256 gates an appended bank would have occupied on every nested page. A large fraction of each page is still dedicated to stage addresses. More pages also mean more child commitments and therefore more arithmetic in the opposite field. The old constituent pages could end on a shorter branch. The remaining scheduling question is how much of that advantage a checked planner can recover by choosing a different terminal for each arithmetic page. The ten-complete-scaling lower bound in iteration 6 still applies.
 
 Reproduce the width-19 comparison with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test fold_pager benchmark_width_19 -- --ignored --nocapture`. Reproduce the two cuts at fixed recursive dimensions with `cargo test --profile fast-test --locked -p ragu_pcd --all-features --test monolithic_fold two_cuts_of_the_monolithic_fold -- --nocapture`.
+
+### 8. Let each nested page use the stages it reads
+
+The census tried shorter terminals while keeping the 13/11 and 70/68 proof shapes from iteration 7. It selected four Standard pages and thirty Aggregator pages whose equations only need the prefix through the bridge preamble. The final export continued to use the full path. The recursive verifier checked both sets of pages with their respective stage commitments and final masks. Both compressed proofs verified at width 19.
+
+| Rank 14, width 19 | Standard native | Standard nested | Aggregator native | Aggregator nested |
+|---|---:|---:|---:|---:|
+| Source arithmetic gates | 38,261 | 33,365 | 167,190 | 164,297 |
+| Full physical reservation, including SYSTEM and carries | 555 | 438 | 1,651 | 1,589 |
+| Short physical reservation | — | 275 | — | 963 |
+| Pages on short / full path | 0 / 13 | 4 / 7 | 0 / 70 | 30 / 38 |
+| Distinct carried linear forms | 435 | 27 | 913 | 224 |
+
+At fixed dimensions, selecting the short path freed **652** gate positions across Standard and **18,780** across Aggregator. The proof byte lengths stayed at 5,920 and 19,296 because the proofs still carried the same number of page polynomials. The extra room mattered for the next cut. At those same Aggregator dimensions, 62 nested pages fit. The 65-page native proposal had 2,444 available arithmetic gates per page and needed at least 69 pages for its 167,190 gates with indivisible routines.
+
+With the new **68/62** counts fed back into the children, the Aggregator needed 161,880 native arithmetic gates and 162,393 nested gates. It used 700 native and 216 nested carry slots. Thirty nested pages reserved 954 gates each and the other 32 reserved 1,555. The resulting Aggregator proof verified after decompression, saving eight page commitments and 256 bytes against iteration 7.
+
+| Width 19, three application steps | Standard #1045 | Standard monolith | Aggregator #1045 | Aggregator monolith |
+|---|---:|---:|---:|---:|
+| Native / nested Fuse pages | — | 13 / 11 | — | 68 / 62 |
+| **Total Fuse** | **18** | **24** | **76** | **130** |
+| Decompression pages | 0 | 0 | 93 | 111 |
+| **Fuse plus decompression** | **18** | **24** | **169** | **241** |
+| **Compressed bytes, including envelope** | **5,760** | **5,920** | **16,800** | **19,040** |
+
+**Header width.** The compact Standard dimensions fit width 195. At 647 its native source needs 43,285 arithmetic gates and the full physical prefix leaves 2,598 per page. Its shortest routine-preserving cut takes 18 pages at those child dimensions. A separate wallet-rank profile with 23 native and 14 nested pages registered the same fold at width 647, using 459 native and 33 nested carries. Its larger children increased the native arithmetic to 46,076 gates. The 5,920-byte Standard measurement above uses the compact profile.

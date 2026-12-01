@@ -249,7 +249,7 @@ macro_rules! check_headers {
 fn aggregator_pages_fit_at_header_boundaries() -> Result<()> {
     let mut most = Most::default();
     check_headers!(
-        most; 1, 2, 9, 10, 33, 34, 41, 42, 57, 58, 65, 66, 97, 98, 129, 130, 153, 154, 161, 162,
+        most; 1, 2, 9, 10, 19, 20, 33, 34, 41, 42, 50, 51, 57, 58, 65, 66, 97, 98, 129, 130, 153, 154, 161, 162,
         185, 186, 193, 194, 195,
     );
     most.print();
@@ -300,15 +300,10 @@ macro_rules! fewest {
 /// fewest the solver found with the current profile's shape.
 type Found = Vec<(&'static str, usize, usize)>;
 
-/// Asserts the declared cuts fit at sampled headers, and that each is the
-/// fewest pages its circuit cuts into at one of them, printing the fewest
-/// the solver finds at each. A count above that leaves pages with no gates
-/// of their own, each still a polynomial of every proof, which nothing
-/// else catches: the counts are set by hand and every other test only
-/// holds a circuit to fit them. Changing a count changes the profile's
-/// proof shape, which can change which smaller cuts fit, so the counts are
-/// lowered until this passes. The heavy-tests workflow runs it with the
-/// other ignored tests.
+/// All declared cuts must register. The two monolithic fold counts change
+/// the opposite field's source when adopted, so the fewest pages at a fixed
+/// child shape are a census measurement. The decompression programs have
+/// one pinned count across widths and must require that count at least once.
 #[test]
 #[ignore = "cuts every paged circuit of the aggregator into fewer pages at sampled headers"]
 fn fewest_aggregator() -> Result<()> {
@@ -328,21 +323,19 @@ fn fewest_aggregator() -> Result<()> {
     let headers: Vec<usize> = sizes.iter().map(|(header, _)| *header).collect();
     let mut above = Vec::new();
     for circuit in 0..sizes[0].1.len() {
-        let (name, stated, _) = sizes[0].1[circuit];
-        // The most pages any header size takes.
-        let mut most = 0;
+        let (name, first_count, _) = sizes[0].1[circuit];
+        let mut peak = 0;
         let mut each = Vec::new();
         for (header, found) in &sizes {
-            let (_, _, fewest) = found[circuit];
-            most = most.max(fewest);
-            each.push(format!("{header}: {fewest}"));
+            let (side, count, fewest) = found[circuit];
+            assert_eq!(side, name);
+            assert!(fewest <= count);
+            peak = peak.max(fewest);
+            each.push(format!("{header}: {fewest} of {count}"));
         }
-        println!(
-            "FEWEST headers {headers:?} {name}: states {stated:?}, takes {most:?} ({})",
-            each.join("; "),
-        );
-        if most != stated {
-            above.push(format!("{name}: states {stated}, takes {most}"));
+        println!("FEWEST {name} ({})", each.join(", "));
+        if name.starts_with("decompression.") && peak != first_count {
+            above.push(format!("{name}: states {first_count}, takes {peak}"));
         }
     }
     assert!(
@@ -400,22 +393,28 @@ const CUTS: [(usize, &[(&str, &str)]); 3] = [
     (
         4,
         &[
-            ("decompression.native", "512e562bfa8bd93c"),
-            ("decompression.nested", "bd5af60caa300e5f"),
+            ("native.fold", "dc7ac68612bb37e2"),
+            ("nested.fold", "2462ce86fb7e5067"),
+            ("decompression.native", "08d40ab90bf9b443"),
+            ("decompression.nested", "21695cc7a4e5de22"),
         ],
     ),
     (
         9,
         &[
-            ("decompression.native", "7564850ce61817ed"),
-            ("decompression.nested", "b2d26192a3e8bd59"),
+            ("native.fold", "58ddc65ff8719a10"),
+            ("nested.fold", "2462ce86fb7e5067"),
+            ("decompression.native", "b79e37944a7a075e"),
+            ("decompression.nested", "6c27cc65f0b7fb3a"),
         ],
     ),
     (
         195,
         &[
-            ("decompression.native", "ae65647764fbc91e"),
-            ("decompression.nested", "2153e3a91a3f316c"),
+            ("native.fold", "babf529259c43531"),
+            ("nested.fold", "2e425112acb25528"),
+            ("decompression.native", "1be1584aa5d9b954"),
+            ("decompression.nested", "21ce8aa69188a882"),
         ],
     ),
 ];

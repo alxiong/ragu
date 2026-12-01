@@ -12,6 +12,20 @@ fn two_cuts_of_the_monolithic_fold() -> Result<()> {
             19,
             512,
         >(ragu_pcd::pasta::baked(), 3, counts)?;
+        let nested = &reports[1].pages;
+        let short =
+            <ragu_pcd::profile::Standard as ragu_pcd::profile::Profile>::NESTED_PREFIX_PAGES;
+        let full = nested.last().unwrap().reserved_gates;
+        assert!(
+            nested[..short]
+                .iter()
+                .all(|page| page.reserved_gates < full)
+        );
+        assert!(
+            nested[short..]
+                .iter()
+                .all(|page| page.reserved_gates == full)
+        );
         for (report, count) in reports.iter().zip(counts) {
             assert_eq!(report.pages.len(), count);
             assert!(report.slots > 0);
