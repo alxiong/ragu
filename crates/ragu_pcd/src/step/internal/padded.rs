@@ -131,9 +131,9 @@ mod tests {
     use super::Padded;
 
     #[derive(Gadget, Write)]
-    struct MySillyGadget<'dr, D: Driver<'dr>> {
+    struct MySillyGadget<'dr, D: Driver<'dr>, const N: usize = 4> {
         #[ragu(gadget)]
-        blah: FixedVec<Element<'dr, D>, ConstLen<4>>,
+        blah: FixedVec<Element<'dr, D>, ConstLen<N>>,
     }
 
     #[test]
@@ -167,6 +167,29 @@ mod tests {
             assert_eq!(*buffer[5].value().take(), F::from(42u64)); // suffix at end
         }
 
+        Ok(())
+    }
+
+    #[test]
+    fn short_payload_at_wallet_width() -> Result<()> {
+        let dr = &mut Emulator::execute();
+        let content = super::PaddedContent::<'_, _, Kind![F; MySillyGadget<'_, _, 11>], 50> {
+            gadget: MySillyGadget {
+                blah: (1..=11)
+                    .map(|v| Element::alloc(dr, &mut (), Always::maybe_just(|| F::from(v))))
+                    .try_collect_fixed()?,
+            },
+        };
+        let padded = Padded::<'_, _, Kind![F; MySillyGadget<'_, _, 11>], 50> {
+            inner: WithSuffix::new(content, Element::constant(dr, F::from(42))),
+        };
+        let mut buffer = vec![];
+        padded.write(dr, &mut buffer)?;
+        let expected = (1..=11)
+            .chain(core::iter::repeat_n(0, 38))
+            .chain([42])
+            .map(F::from);
+        assert!(buffer.iter().map(|e| *e.value().take()).eq(expected));
         Ok(())
     }
 

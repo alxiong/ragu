@@ -29,10 +29,10 @@
 //! | 0 | 8 | Magic: `RAGUPCD` and a NUL |
 //! | 8 | 2 | Envelope version: 3 |
 //! | 10 | 2 | Payload kind: 1 proof, 2 compressed proof |
-//! | 12 | 2 | Schema version of that payload kind: 4 |
-//! | 14 | 2 | Protocol version: 1 (`ragu-pcd-v2`) |
+//! | 12 | 2 | Schema version of that payload kind: 5 |
+//! | 14 | 2 | Protocol version: 2 (`ragu-pcd-v2`) |
 //! | 16 | 4 | Rank |
-//! | 20 | 8 | Header size, in field elements: 0, as no schema 4 payload carries a header |
+//! | 20 | 8 | Header size, in field elements: 0, as headers are encoded separately |
 //!
 //! Decoding checks the envelope and its dimensions, then the exact total
 //! length those dimensions imply, before decoding the payload. Compressed
@@ -57,6 +57,10 @@
 //! what a prover writes in it, fails them until they are regenerated. A
 //! regeneration that moves the Standard profile's layout is the moment to
 //! bump the schema version.
+//!
+//! Schema 5 uses the listed challenge-stage commitment for the full point in
+//! the native unified instance. Both proof kinds omit the former partial
+//! point. Protocol version 2 binds the changed verification semantics.
 //!
 //! Until the first release, three kinds of change regenerate the fixtures
 //! and keep the versions:

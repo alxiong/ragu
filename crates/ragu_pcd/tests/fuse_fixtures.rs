@@ -2061,6 +2061,24 @@ fn verify_fixture<C: FixtureCycle, H: FixtureHeader, B: SelectableBackend>(
     }
     rejected("identity stage commitments", tampered, Some(&[]));
 
+    // Exercise the former field meaning on both bootstrap and ordinary
+    // captures. Removing exactly the accepted beta term must fail the
+    // verifier's stage reconstruction before either IPA check.
+    use ragu_core::FixedGenerators;
+    use udon::curve::Projective;
+    let mut tampered = proof.clone();
+    let mut transcript = CycleTranscript::<C, Checker>::new(app.params, RAGU_TAG).unwrap();
+    let challenges = proof.instance.challenges(&mut transcript).unwrap().unwrap();
+    let beta = nested::challenge::<C>(*challenges.pre_beta).unwrap();
+    let index =
+        native::stages::eval::generator_index::<C, C::Rank>(nested_stages::challenges::BETA_INDEX);
+    let term = C::nested_generators(app.params).g()[index] * beta;
+    let slot =
+        nested_position::<C::Profile>(nested::RxComponent::Rx(nested::RxIndex::ChallengeStage));
+    let listed = &mut tampered.instance.nested[slot];
+    *listed = (listed.to_projective() - term).to_affine();
+    rejected("the partial challenge commitment", tampered, Some(&[]));
+
     let mut tampered = proof;
     tampered.instance.v += Fp::ONE;
     rejected("a wrong claimed v", tampered, None);

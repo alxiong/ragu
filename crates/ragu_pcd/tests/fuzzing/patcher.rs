@@ -1069,9 +1069,8 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             });
         }
 
-        // bind_beta completes each child's exported challenge binding with
-        // the child's pre_beta term and checks it against the challenge
-        // stage commitment the binding stage witnessed. The other points
+        // bind_beta compares the child's full challenge commitment with the
+        // same child's challenge stage in the parent walk. The other points
         // in that stage must match the child's transcript and persistent
         // commitment exports too: every binding-stage wire is an output.
         let bind_beta = native::circuits::bind_beta::Circuit::<C, R, HEADER_SIZE>::new(self.params);
