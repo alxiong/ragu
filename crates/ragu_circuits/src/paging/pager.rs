@@ -8,7 +8,7 @@
 //! before it registers a page.
 
 use alloc::{
-    collections::{BTreeMap, BTreeSet, btree_map::Entry},
+    collections::{BTreeMap, BTreeSet, VecDeque, btree_map::Entry},
     format,
     sync::Arc,
     vec,
@@ -124,7 +124,12 @@ struct Costs {
 
 impl Costs {
     /// Counts them for `recording` with its gates in `placement`'s order.
-    fn of<F: Field>(recording: &Recording<F>, placement: &Placement, stages: &Stages) -> Self {
+    fn of<F: Field>(
+        recording: &Recording<F>,
+        placement: &Placement,
+        stages: &Stages,
+        exact: bool,
+    ) -> Self {
         let own_start = stages.own_start();
         let own = recording.num_gates.saturating_sub(own_start);
         let place = |gate: usize| placement.place(gate).map(|place| place - own_start);
@@ -183,6 +188,11 @@ impl Costs {
         // the gate a cut before which carries least among those that
         // split no routine, the last such gate if several do as well; and
         // the end of the circuit's gates.
+        if exact {
+            let places: Vec<_> = (0..=own).filter(|&gate| split[gate] == 0).collect();
+            let carried = places.iter().map(|&gate| across[gate]).collect();
+            return Costs { places, carried };
+        }
         let step = own.div_ceil(GRID).max(1);
         let mut places = vec![0];
         let mut start = 0;
@@ -212,6 +222,99 @@ impl Costs {
 }
 
 impl Layout {
+    /// Minimize total boundary cost over every legal gate cut. For a fixed
+    /// end, every nonempty predecessor pays the same boundary cost. A moving
+    /// minimum over predecessors within one page therefore gives an exact
+    /// solution in O(pages × legal boundaries), including backtracking.
+    fn fit_all(costs: &Costs, stages: &Stages, limit: usize) -> Result<Self> {
+        let carry = stages.carry_gates();
+        let room = limit
+            .checked_sub(carry.end)
+            .ok_or(Error::GateBoundExceeded { limit })?;
+        let ends = &costs.places;
+        let n = ends.len();
+        let pages = stages.num_pages();
+        let own = ends[n - 1];
+        if pages >= n {
+            return refuse(format!(
+                "{pages} nonempty pages need more legal gate boundaries"
+            ));
+        }
+        let mut least = vec![u64::MAX; n];
+        least[0] = 0;
+        let mut cuts = Vec::with_capacity(pages);
+        for page in 1..=pages {
+            let mut next = vec![u64::MAX; n];
+            // The remaining pages must be able to reach the end, and every
+            // page contributes at least one gate.
+            let lo = ends
+                .partition_point(|&end| {
+                    end < own.saturating_sub((pages - page).saturating_mul(room))
+                })
+                .max(page);
+            let hi = ends
+                .partition_point(|&end| end <= page.saturating_mul(room))
+                .min(n.saturating_sub(pages - page));
+            let mut from = vec![0u32; hi.saturating_sub(lo)];
+            let mut window = VecDeque::<usize>::new();
+            let mut start = ends.partition_point(|&v| {
+                v < ends.get(lo).copied().unwrap_or(own).saturating_sub(room)
+            });
+            for end in lo..hi {
+                while start < end {
+                    if least[start] != u64::MAX {
+                        while window.back().is_some_and(|&i| least[i] >= least[start]) {
+                            window.pop_back();
+                        }
+                        window.push_back(start);
+                    }
+                    start += 1;
+                }
+                while window.front().is_some_and(|&i| ends[end] - ends[i] > room) {
+                    window.pop_front();
+                }
+                if let Some(&best) = window.front() {
+                    next[end] = least[best] + costs.cost(best, end);
+                    from[end - lo] = best as u32;
+                }
+            }
+            least = next;
+            cuts.push((lo, from));
+        }
+        if least[n - 1] == u64::MAX {
+            let mut end = 0;
+            let mut minimum = 0;
+            while end + 1 < n {
+                let next =
+                    ends.partition_point(|&offset| offset <= ends[end].saturating_add(room)) - 1;
+                if next == end {
+                    return refuse(format!(
+                        "an indivisible routine needs {} gates but a page holds {room}",
+                        ends[end + 1] - ends[end]
+                    ));
+                }
+                end = next;
+                minimum += 1;
+            }
+            return refuse(format!(
+                "{pages} nonempty pages cannot cover {own} gates with {room} per page; shortest legal cut takes {minimum}"
+            ));
+        }
+        let own_start = stages.own_start();
+        let mut starts = vec![0; pages];
+        let mut end = n - 1;
+        for (page, (lo, from)) in cuts.into_iter().enumerate().rev() {
+            end = from[end - lo] as usize;
+            starts[page] = own_start + ends[end];
+        }
+        Ok(Layout {
+            own_start,
+            carry,
+            limit,
+            starts,
+        })
+    }
+
     /// The layout that cuts `recording` into the pages of `stages`, in
     /// polynomials of `limit` gates, so that the pages carry little by
     /// `costs`. The cuts are looked for on a grid whose candidates
@@ -1514,6 +1617,27 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         Self::cut_at(circuit.into(), pages, R::blind_gate())
     }
 
+    /// Cut a full source program at any boundary that preserves routine calls.
+    /// Each page must own gates. The ordinary equation checker validates the
+    /// result before registration.
+    ///
+    /// # Errors
+    /// Fails if the rank, number of nonempty pages, or carry stage cannot hold
+    /// the resulting relation.
+    pub fn cut_freely(circuit: impl Into<Arc<MultiStage<F, R, S>>>, pages: usize) -> Result<Self> {
+        Self::free_at(circuit.into(), pages, R::blind_gate())
+    }
+
+    pub(super) fn free_at(
+        circuit: Arc<MultiStage<F, R, S>>,
+        pages: usize,
+        limit: usize,
+    ) -> Result<Self> {
+        let (mut draft, report, recording) = Self::drafted_with(&circuit, pages, limit, true)?;
+        draft.compile(&recording);
+        Ok(Self::over(circuit, Arc::new(draft.finish()), report))
+    }
+
     /// As [`cut`](Self::cut), in polynomials of `limit` gates, which need
     /// not be those of rank `R`: a registry of rank `R` takes the pages
     /// only if they are. It is for sizing a circuit that does not cut.
@@ -1543,6 +1667,15 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         pages: usize,
         limit: usize,
     ) -> Result<(Draft<F>, PagingReport, Recording<F>)> {
+        Self::drafted_with(circuit, pages, limit, false)
+    }
+
+    fn drafted_with(
+        circuit: &MultiStage<F, R, S>,
+        pages: usize,
+        limit: usize,
+        exact: bool,
+    ) -> Result<(Draft<F>, PagingReport, Recording<F>)> {
         let stages = &Stages::of::<F, R, S>().pages(pages);
         stages.check()?;
         let recording = Recording::of(circuit)?;
@@ -1556,17 +1689,22 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
 
         let own_start = stages.own_start();
         let cut = |placement: Placement| -> Result<_> {
-            let costs = Costs::of(&recording, &placement, stages);
-            let layout = Layout::fit(&costs, recording.num_gates, stages, limit)?;
+            let costs = Costs::of(&recording, &placement, stages, exact);
+            let layout = if exact {
+                Layout::fit_all(&costs, stages, limit)?
+            } else {
+                Layout::fit(&costs, recording.num_gates, stages, limit)?
+            };
             let planned = arrange(&recording, &placement, stages, layout, None)?;
             let slots = planned.1.slots;
             // An over-capacity placement contributes only its slot count.
             Ok((slots, (slots <= stages.carry).then_some(planned)))
         };
-        // With every gate where the circuit allocates it, first: a cut that
-        // fits so is taken, and no other order is looked at.
+        // Preserve the fast grid search for pinned constituent circuits.
+        // The free search also compares two placements of nonadjacent gates,
+        // even when synthesis order already fits.
         let allocated = cut(Placement::allocated(&recording, own_start));
-        if let Ok((_, Some((draft, report)))) = allocated {
+        if !exact && let Ok((_, Some((draft, report)))) = allocated {
             return Ok((draft, report, recording));
         }
         // Otherwise with the gates that wait placed beside their use,
@@ -1576,7 +1714,12 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
             || cut(Placement::of(&recording, own_start, Feeders::Latest)),
         );
         // Fixed order breaks ties even when the placements run in parallel.
-        let (needed, cut) = [deepest, latest, allocated]
+        let candidates = if exact {
+            [allocated, deepest, latest]
+        } else {
+            [deepest, latest, allocated]
+        };
+        let (needed, cut) = candidates
             .into_iter()
             .reduce(|a, b| match (&a, &b) {
                 (Ok((first, _)), Ok((next, _))) if next < first => b,
@@ -1591,5 +1734,69 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
             "the circuit carries {needed} values between pages, more than the {} their carry stage holds",
             stages.carry
         ))
+    }
+}
+
+#[cfg(test)]
+mod free_cut_tests {
+    use super::*;
+
+    #[test]
+    fn nonempty_cut_matches_exhaustive_boundaries() {
+        let costs = Costs {
+            places: vec![0, 1, 3, 4, 8, 9, 12],
+            carried: vec![0, 7, 5, 1, 4, 2, 0],
+        };
+        let last = costs.places.len() - 1;
+        for pages in 1..=7 {
+            let stages = Stages {
+                spans: vec![1..2, 2..4],
+                carry: 6,
+                pages,
+            };
+            for room in 1..=12 {
+                let best = (0u32..1 << (last - 1))
+                    .filter(|mask| mask.count_ones() as usize + 1 == pages)
+                    .filter_map(|mask| {
+                        let mut start = 0;
+                        let mut cost = 0;
+                        for end in 1..=last {
+                            if end == last || mask & (1 << (end - 1)) != 0 {
+                                if costs.places[end] - costs.places[start] > room {
+                                    return None;
+                                }
+                                cost += costs.cost(start, end);
+                                start = end;
+                            }
+                        }
+                        Some(cost)
+                    })
+                    .min();
+                let found = Layout::fit_all(&costs, &stages, stages.carry_gates().end + room)
+                    .ok()
+                    .map(|layout| {
+                        let mut starts: Vec<_> = layout
+                            .starts
+                            .iter()
+                            .map(|start| {
+                                costs
+                                    .places
+                                    .binary_search(&(start - layout.own_start))
+                                    .unwrap()
+                            })
+                            .collect();
+                        starts.push(last);
+                        starts
+                            .windows(2)
+                            .map(|w| {
+                                assert!(w[0] < w[1]);
+                                assert!(costs.places[w[1]] - costs.places[w[0]] <= room);
+                                costs.cost(w[0], w[1])
+                            })
+                            .sum()
+                    });
+                assert_eq!(found, best, "{pages} pages with room for {room}");
+            }
+        }
     }
 }

@@ -2656,3 +2656,15 @@ fn packed_registry_page_enforces_both_sources_and_their_shared_public_column() -
     )?);
     Ok(())
 }
+
+#[test]
+fn hosted_carries_cannot_overwrite_source_inputs() {
+    let cut = Pages::register_with_host::<Seeds>(
+        MultiStage::new(Seeded::<20>),
+        2,
+        crate::registry::RegistryBuilder::new(),
+    );
+    assert!(
+        matches!(cut, Err(Error::Initialization(message)) if message.to_string().contains("reads the proposed carry host"))
+    );
+}

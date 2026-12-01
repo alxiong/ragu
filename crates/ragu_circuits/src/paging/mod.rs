@@ -232,6 +232,8 @@ use crate::{
 pub mod availability;
 mod check;
 pub mod composition;
+mod host;
+pub use host::Hosted;
 mod page;
 mod pager;
 mod record;
@@ -447,6 +449,29 @@ impl Layout {
         }
     }
 
+    /// Digest for a census of a finalized, page-only registry and the
+    /// physical carry and trace windows used to verify its pages.
+    #[cfg(any(test, feature = "test-utils"))]
+    pub fn registry_digest<F: Field>(&self, tag: F) -> [u8; 32] {
+        let mut state = blake2b_simd::Params::new()
+            .hash_length(32)
+            .personal(b"ragu_fold_pages")
+            .to_state();
+        state.update(tag.to_bytes().as_ref());
+        for n in [
+            self.num_pages(),
+            self.carry.start,
+            self.carry.end,
+            self.window().start,
+            self.limit,
+        ] {
+            state.update(&(n as u64).to_le_bytes());
+        }
+        let mut digest = [0; 32];
+        digest.copy_from_slice(state.finalize().as_bytes());
+        digest
+    }
+
     /// The pages.
     pub fn num_pages(&self) -> usize {
         self.starts.len()
@@ -461,7 +486,8 @@ impl Layout {
     /// The gates of a page's polynomial that hold the page's own: from
     /// past the carry stage on, the same on every page.
     pub fn window(&self) -> Range<usize> {
-        self.carry.end..self.limit.max(self.carry.end)
+        let first = self.own_start.max(self.carry.end);
+        first..self.limit.max(first)
     }
 
     /// The page of the gate at place `place` among the circuit's own, in
