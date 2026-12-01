@@ -137,6 +137,7 @@ pub(super) struct Recording<F> {
     pub(super) operations: Vec<Operation>,
     pub(super) binding_uses: Vec<u32>,
     pub(super) deadlines: BTreeMap<(&'static str, usize), Vec<u32>>,
+    pub(super) transcript: Vec<(usize, u32)>,
     pub(super) guards: Vec<u32>,
     pub(super) guarded: Vec<(usize, usize, [u32; 3])>,
     pub(super) fields: Vec<(&'static str, bool, Vec<u32>)>,
@@ -320,6 +321,7 @@ impl<F: Field> Prober<F> {
                 atoms: Vec::new(),
                 operations: Vec::new(),
                 fields: Vec::new(),
+                transcript: Vec::new(),
                 guards: Vec::new(),
                 guarded: Vec::new(),
                 binding_uses: Vec::new(),
@@ -405,6 +407,10 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
             .entry((name, round))
             .or_default()
             .push(*wire);
+    }
+
+    fn transcript_component(&mut self, event: usize, wire: &u32) {
+        self.recording.transcript.push((event, *wire));
     }
 
     fn protocol_guard(&mut self, guard: &u32) {

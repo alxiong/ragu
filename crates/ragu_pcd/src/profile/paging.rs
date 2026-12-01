@@ -259,6 +259,43 @@ impl Target {
 }
 
 impl Circuit {
+    /// Public encodings consumed and produced by transcript replay, in order.
+    fn transcript(self) -> &'static [(usize, &'static str, usize)] {
+        use crate::internal::transcript::Round::*;
+        match self {
+            Self::Hashes1 => {
+                const {
+                    &[
+                        (W.absorb_event(), "bridge_preamble_commitment", 2),
+                        (W.squeeze_event(), "w", 1),
+                        (Y.absorb_event(), "bridge_s_prime_commitment", 2),
+                        (Y.squeeze_event(), "y", 1),
+                        (Z.squeeze_event(), "z", 1),
+                        (Mu.absorb_event(), "bridge_inner_error_commitment", 2),
+                    ]
+                }
+            }
+            Self::Hashes2 => {
+                const {
+                    &[
+                        (Mu.squeeze_event(), "mu", 1),
+                        (MuPrime.absorb_event(), "bridge_outer_error_commitment", 2),
+                        (MuPrime.squeeze_event(), "mu_prime", 1),
+                        (X.absorb_event(), "bridge_ab_commitment", 2),
+                        (X.squeeze_event(), "x", 1),
+                        (Alpha.absorb_event(), "bridge_query_commitment", 2),
+                        (Alpha.squeeze_event(), "alpha", 1),
+                        (U.absorb_event(), "bridge_f_commitment", 2),
+                        (U.squeeze_event(), "u", 1),
+                        (PreBeta.absorb_event(), "bridge_eval_commitment", 2),
+                        (PreBeta.squeeze_event(), "pre_beta", 1),
+                    ]
+                }
+            }
+            _ => &[],
+        }
+    }
+
     pub(crate) fn target(self) -> Target {
         match self {
             Self::Hashes1 => Target::Header,
@@ -1053,11 +1090,12 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         } else {
             &self.schema
         };
-        for field in ragu_circuits::paging::check_public_fields(
+        for field in ragu_circuits::paging::check_public_transcript(
             &circuit,
             schema,
             (self.extra)(target, self.header_size),
             !self.nested,
+            which.transcript(),
         )? {
             if !self.owners.insert(field) {
                 return refuse(which, format!("public field {field} has two owners"));

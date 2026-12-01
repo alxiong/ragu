@@ -921,7 +921,52 @@ pub fn check_public_fields<F: Field, C: Circuit<F>>(
     extension: usize,
     suffix: bool,
 ) -> Result<Vec<&'static str>> {
+    check_public_transcript(circuit, schema, extension, suffix, &[])
+}
+
+/// Check the public target and match the actual transcript writes and squeezes
+/// to its owning fields. An event occurs once per encoded component.
+///
+/// # Errors
+///
+/// Rejects a mismatched public field, encoding width, wire or event order.
+pub fn check_public_transcript<F: Field, C: Circuit<F>>(
+    circuit: &C,
+    schema: &[(&'static str, usize)],
+    extension: usize,
+    suffix: bool,
+    events: &[(usize, &'static str, usize)],
+) -> Result<Vec<&'static str>> {
     let record = Recording::encoded(circuit)?;
+    let mut observed = record.transcript.iter();
+    for &(event, name, width) in events {
+        let Some((_, _, components)) = record
+            .fields
+            .iter()
+            .find(|(field, owner, _)| *field == name && *owner)
+        else {
+            return refuse(format!("transcript field {name} has no owner on this page"));
+        };
+        if components.len() != width {
+            return refuse(format!("incomplete transcript encoding for {name}"));
+        }
+        for &wire in components {
+            let matches = observed.next().is_some_and(|&(actual, value)| {
+                event == actual
+                    && (wire == value
+                        || record.expand(vec![(wire, F::ONE)])
+                            == record.expand(vec![(value, F::ONE)]))
+            });
+            if !matches {
+                return refuse(format!(
+                    "transcript event {event} differs from public field {name}"
+                ));
+            }
+        }
+    }
+    if observed.next().is_some() {
+        return refuse("unexpected transcript components".into());
+    }
     let required =
         schema.iter().map(|(_, width)| width).sum::<usize>() + extension + usize::from(suffix);
     if record.raw_outputs.len() != required {

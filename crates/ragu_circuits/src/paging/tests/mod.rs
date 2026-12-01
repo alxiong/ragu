@@ -2515,3 +2515,50 @@ fn a_fresh_deadline_gets_its_own_checked_copy() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn only_actual_transcript_components_authenticate_a_public_field() -> Result<()> {
+    struct Replay([usize; 2]);
+    impl Circuit<Fp> for Replay {
+        type Instance<'source> = (Fp, Fp);
+        type Witness<'source> = (Fp, Fp);
+        type Output = Kind![Fp; ((Element<'_, _>, Element<'_, _>), Element<'_, _>)];
+        type Aux<'source> = ();
+
+        fn instance<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            instance: DriverValue<D, (Fp, Fp)>,
+        ) -> Result<Bound<'dr, D, Self::Output>> {
+            let point = TwoOutputs.instance(dr, instance)?;
+            let received = point.0.add(dr, &point.1);
+            Ok((point, received))
+        }
+
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            witness: DriverValue<D, (Fp, Fp)>,
+        ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, ()>>> {
+            let ((x, y), received) = self.instance(dr, witness)?;
+            dr.public_field("preamble", true, &[x.wire().clone(), y.wire().clone()]);
+            dr.public_field("received", true, core::slice::from_ref(received.wire()));
+            for i in self.0 {
+                dr.transcript_component(0, [x.wire(), y.wire(), received.wire()][i]);
+            }
+            Ok(WithAux::new(((x, y), received), D::unit()))
+        }
+    }
+    let schema = &[("preamble", 2), ("received", 1)];
+    let check = |indices| {
+        check_public_transcript(&Replay(indices), schema, 0, false, &[(0, "preamble", 2)])
+    };
+    check([0, 1])?;
+    for wrong in [[0, 0], [1, 0], [0, 2]] {
+        assert!(check(wrong).is_err());
+    }
+    assert!(
+        check_public_transcript(&Replay([0, 1]), schema, 0, false, &[(1, "preamble", 2)]).is_err()
+    );
+    Ok(())
+}

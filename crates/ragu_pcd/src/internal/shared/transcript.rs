@@ -347,6 +347,14 @@ pub enum Round {
 }
 
 impl Round {
+    pub(crate) const fn absorb_event(self) -> usize {
+        2 * self as usize
+    }
+
+    pub(crate) const fn squeeze_event(self) -> usize {
+        self.absorb_event() + 1
+    }
+
     /// Squeeze order shared by the prover, replay circuits and both verifiers.
     pub(crate) const ALL: [Self; 9] = [
         Self::W,
@@ -384,6 +392,20 @@ macro_rules! markers {
     )*};
 }
 markers!(W, Y, Z, Mu, MuPrime, X, Alpha, U, PreBeta);
+
+/// Records the wires that actually reach the sponge, in encoding order.
+struct FoldWrite<'a, B> {
+    event: usize,
+    inner: &'a mut B,
+}
+
+impl<'dr, D: Driver<'dr>, B: Buffer<'dr, D>> Buffer<'dr, D> for FoldWrite<'_, B> {
+    fn write(&mut self, dr: &mut D, value: &Element<'dr, D>) -> Result<()> {
+        self.inner.write(dr, value)?;
+        dr.transcript_component(self.event, value.wire());
+        Ok(())
+    }
+}
 
 /// Fold-only transcript. Every write must select the scheduled bridge and
 /// encode its complete affine point. Cloning preserves the cursor for retries.
@@ -427,7 +449,13 @@ impl<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> FoldTranscript<'dr, D, P
             .ok_or_else(|| {
                 ragu_core::Error::InvalidWitness("unexpected fold transcript write".into())
             })?;
-        point(dr, bridge)?.write(dr, &mut self.inner)?;
+        point(dr, bridge)?.write(
+            dr,
+            &mut FoldWrite {
+                event: Round::ALL[self.next].absorb_event(),
+                inner: &mut self.inner,
+            },
+        )?;
         self.absorbed = true;
         Ok(())
     }
@@ -443,7 +471,8 @@ impl<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> FoldTranscript<'dr, D, P
                 "unexpected fold transcript squeeze".into(),
             ));
         }
-        let value = self.inner.challenge(dr)?;
+        let value: Challenge<_, T> = self.inner.challenge(dr)?;
+        dr.transcript_component(T::ROUND.squeeze_event(), value.wire());
         self.next += 1;
         self.absorbed = false;
         Ok(value)
@@ -466,7 +495,8 @@ impl<'dr, D: Driver<'dr>, P: PoseidonPermutation<D::F>> FoldTranscript<'dr, D, P
         params: &'dr P,
     ) -> Result<(ChallengeMu<Element<'dr, D>>, Self)> {
         let mut resumed = Transcript::resume_from_state(state, params);
-        let mu = resumed.challenge(dr)?;
+        let mu: ChallengeMu<_> = resumed.challenge(dr)?;
+        dr.transcript_component(Round::Mu.squeeze_event(), mu.wire());
         Ok((
             mu,
             Self {

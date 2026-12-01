@@ -273,6 +273,9 @@ pub trait Driver<'dr>: DriverTypes<ImplWire = Self::Wire, ImplField = Self::F> +
     /// Ordinary synthesis does not emit a constraint for this annotation.
     fn bind_before(&mut self, _name: &'static str, _round: usize, _wire: &Self::Wire) {}
 
+    /// Observe an encoded element as it enters the transcript or leaves a squeeze.
+    fn transcript_component(&mut self, _event: usize, _wire: &Self::Wire) {}
+
     /// Identify the predicate supplied by the protocol's guard constructor.
     /// The recorder matches its wire to the operand of the guarded claim.
     fn protocol_guard(&mut self, _guard: &Self::Wire) {}
