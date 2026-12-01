@@ -36,7 +36,7 @@ use crate::{
     internal::{endoscalar, native, nested, revdot::Source},
     profile::{
         Aggregator, Profile, Profiled, ProfiledCycle, paging,
-        testing::{AllPaged, Twin, Wider},
+        testing::{AllPaged, Constituents, Twin, Wider},
     },
 };
 
@@ -556,6 +556,11 @@ fn check_reservations<C: ProfiledCycle, const HEADER_SIZE: usize>(params: &C::Pa
     type R = WalletRank;
     type Revdot<C> = native::RevdotParameters<<C as ProfiledCycle>::Profile>;
 
+    if let Some(counts) = C::Profile::FOLD_PAGES {
+        check_monolithic_reservations::<C, HEADER_SIZE>(counts);
+        return;
+    }
+
     let log2_circuits = native::total_circuit_counts::<C::Profile>(3).1;
     let claims = native_claims::<C::Profile>();
     let stage = native_stage::<C, R, HEADER_SIZE>;
@@ -649,6 +654,87 @@ fn check_reservations<C: ProfiledCycle, const HEADER_SIZE: usize>(params: &C::Pa
     assert!(steps > 0, "the nested walk has steps");
 }
 
+/// Compare the recursive claims against the typed parents of each physical
+/// terminal, including the native carry bank and the two nested final masks.
+fn check_monolithic_reservations<C: ProfiledCycle, const H: usize>(counts: [usize; 2]) {
+    use native::fold::{Relation, inputs};
+    use nested::InternalCircuitIndex::{ChallengeFinalStaged, PointsFinalStaged};
+    use ragu_circuits::paging::Carry;
+    type R = WalletRank;
+    type Native<'p, C, const N: usize> =
+        Relation<'p, C, R, N, paging::CarrySlots<<C as ProfiledCycle>::Profile, 0>>;
+
+    let native = native_recorded::<C::Profile>();
+    let mut full = Vec::new();
+    let depth = Stages::of::<C::CircuitField, R, Native<'_, C, H>>()
+        .spans
+        .len()
+        + 1;
+    chain::<C::CircuitField, R, Carry<C::CircuitField, R, Native<'_, C, H>>>(depth, &mut full);
+    for (index, (_, claim)) in native.circuits().take(counts[0]).enumerate() {
+        use native::RxIndex::*;
+        let own = if index == 0 {
+            BindEndoscalar
+        } else {
+            EndoscalingStep(index as u32 - 1)
+        };
+        assert_eq!(claim[0], own);
+        let stages: Vec<_> = claim[1..]
+            .iter()
+            .map(|&rx| match rx {
+                Preamble => type_name::<inputs::Preamble<C, R, H>>(),
+                OuterError => type_name::<inputs::Outer<C, R, H>>(),
+                InnerError => type_name::<inputs::Inner<C, R, H>>(),
+                Query => type_name::<inputs::Query<C, R, H>>(),
+                Eval => type_name::<inputs::Eval<C, R, H>>(),
+                PointsWalk => type_name::<Carry<C::CircuitField, R, Native<'_, C, H>>>(),
+                other => native_stage::<C, R, H>(other),
+            })
+            .collect();
+        assert_eq!(stages, full, "native page {index}");
+        assert_eq!(
+            native.masks().filter(|(_, rxs)| rxs.contains(&own)).count(),
+            1
+        );
+    }
+
+    let nested = nested_recorded::<C::Profile>();
+    let mut short = Vec::new();
+    let mut full = Vec::new();
+    chain::<C::ScalarField, R, nested::stages::preamble::Stage<C::HostCurve, R, C::Profile>>(
+        4, &mut short,
+    );
+    chain::<C::ScalarField, R, nested::stages::challenges::Stage<C::HostCurve, R, C::Profile>>(
+        nested::RxIndex::STAGES.len(),
+        &mut full,
+    );
+    for (index, (_, claim)) in nested.circuits().take(counts[1]).enumerate() {
+        let own = if index + 1 == counts[1] {
+            nested::RxIndex::ComputeV
+        } else {
+            nested::RxIndex::EndoscalingStep(index as u32)
+        };
+        assert_eq!(claim[0], own);
+        let (path, mask) = if index < C::Profile::NESTED_PREFIX_PAGES {
+            (&short, PointsFinalStaged)
+        } else {
+            (&full, ChallengeFinalStaged)
+        };
+        let stages: Vec<_> = claim[1..]
+            .iter()
+            .copied()
+            .map(nested_stage::<C, R>)
+            .collect();
+        assert_eq!(&stages, path, "nested page {index}");
+        let masks: Vec<_> = nested
+            .masks()
+            .filter(|(_, rxs)| rxs.contains(&own))
+            .map(|(id, _)| id)
+            .collect();
+        assert_eq!(masks, [mask], "nested page {index}");
+    }
+}
+
 /// Every claim of every pageable circuit, paged or whole, sums stages its
 /// circuit reserves, each once and none sharing gates, and leaves out only
 /// stages whose wires the circuit reads none of.
@@ -656,6 +742,7 @@ fn check_reservations<C: ProfiledCycle, const HEADER_SIZE: usize>(params: &C::Pa
 fn claims_sum_the_stages_their_circuits_reserve() {
     let params = crate::pasta::baked();
     check_reservations::<Pasta, 4>(params);
+    check_reservations::<Profiled<Pasta, Constituents>, 4>(params);
     check_reservations::<Profiled<Pasta, Wider>, 4>(params);
     check_reservations::<Profiled<Pasta, Twin>, 4>(params);
     check_reservations::<Profiled<Pasta, Aggregator<4>>, 4>(params);
@@ -892,6 +979,10 @@ fn every_circuit_claim_is_held_to_its_target() {
         let native_placements = paging::placements::<P>(false);
         let targets: Vec<Target> = native::claims::ky_prefix::<P, _>(&Targets).collect();
         check_aligned("native", &native_recorded::<P>(), &targets, |id| match id {
+            Native::BindEndoscalarCircuit if P::FOLD_PAGES.is_some() => Some(Target::One),
+            Native::EndoscalingStep(k) if P::FOLD_PAGES.is_some_and(|n| k as usize + 2 == n[0]) => {
+                Some(Target::ComputeVBridge)
+            }
             Native::Hashes1Circuit => Some(Target::UnifiedBridge),
             Native::Hashes2Circuit | Native::CollapseCircuit => Some(Target::Unified),
             Native::ComputeVCircuit => Some(Target::ComputeVBridge),

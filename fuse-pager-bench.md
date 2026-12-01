@@ -169,3 +169,5 @@ With the new **68/62** counts fed back into the children, the Aggregator needed 
 At the measured child dimensions, even a hypothetical page with only SYSTEM and 4,094 arithmetic gates would take at least 10 native and 9 nested Standard pages. Aggregator's corresponding lower bound is 40 native and 40 nested. These are bounds on the measured sources. A smaller recursive proof also shortens the two source walks, so they are not bounds on a new fixed point.
 
 The width-4 and width-50 endpoints also passed the recursive proof, compression and decompression benchmark. Standard used 13/11 pages and 5,920 bytes at both widths. Aggregator used 68/62 pages and 19,040 bytes at width 4, and 74/72 pages and 19,552 bytes at width 50. All three widths include the serialization envelope.
+
+At width 647 the 23/14 wallet profile also verified its bootstrap and a rerandomized parent through the ordinary application API. The parent's compressed proof verified in 6,336 bytes. This measurement uses an empty application registry with the built-in steps.
