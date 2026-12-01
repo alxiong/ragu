@@ -79,8 +79,41 @@ const NESTED: &[Entry] = &[
     (116604, 24, NestedEvaluations),
 ];
 
+// Capacity and slot order are fixed by the protocol types. Every input run
+// covers its complete canonical bank, so its identity and range are implicit.
+type Parent = (u16, Option<u16>);
+const NATIVE_TREE: &[Parent] = &[
+    (24, None),
+    (19, Some(24)),
+    (21, Some(19)),
+    (20, Some(21)),
+    (22, Some(19)),
+    (23, Some(22)),
+    (25, Some(24)),
+    (26, Some(25)),
+    (27, Some(26)),
+    (28, Some(27)),
+    (29, Some(28)),
+];
+const NESTED_TREE: &[Parent] = &[
+    (13, None),
+    (16, Some(13)),
+    (14, Some(16)),
+    (15, Some(14)),
+    (17, Some(15)),
+    (18, Some(17)),
+    (19, Some(18)),
+    (20, Some(19)),
+    (21, Some(20)),
+    (22, Some(21)),
+    (23, Some(22)),
+    (24, Some(23)),
+];
+const _: () = assert!(ragu_circuits::paging::regular::VERSION == 1);
+
 pub(super) struct Recipe {
     entries: &'static [Entry],
+    pub(super) tree: &'static [Parent],
     domain_atoms: i64,
 }
 
@@ -105,6 +138,11 @@ impl Recipe {
         };
         Some(Self {
             entries,
+            tree: if shape.is_some() {
+                NATIVE_TREE
+            } else {
+                NESTED_TREE
+            },
             domain_atoms,
         })
     }

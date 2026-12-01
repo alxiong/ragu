@@ -128,6 +128,36 @@ impl Declaration {
     }
 }
 
+/// Check a recipe that keeps each protocol input in its own typed stage.
+/// The stage type fixes capacity and input order. Only parent and commitment
+/// roles need to be stored for this placement.
+///
+/// # Errors
+/// Rejects missing or duplicated stages, the wrong ancestry, or an oversized
+/// reservation, including ancestors skipped by a page.
+pub fn check_canonical_stages<R: Rank>(
+    parents: &[(StageId, Option<StageId>)],
+    declarations: &[Declaration],
+) -> Result<()> {
+    if parents.len() != declarations.len() {
+        return refuse("canonical input bank count differs from the recipe".into());
+    }
+    let specs = parents
+        .iter()
+        .zip(declarations)
+        .map(|(&(id, parent), d)| {
+            if id != d.id {
+                return refuse("canonical input order differs from the recipe".into());
+            }
+            let values = u32::try_from(d.values)
+                .map_err(|_| invalid("input bank exceeds recipe capacity"))?;
+            Ok(StageSpec { id, parent, values })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    banks::<R>(&specs, declarations)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Cell(StageId, usize);
 

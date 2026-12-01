@@ -896,6 +896,9 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
         shape: Option<(usize, u32)>,
     ) -> Result<()> {
         self.recipe = recipe::Recipe::select::<C, R>(shape);
+        if let Some(recipe) = &self.recipe {
+            ragu_circuits::paging::regular::check_canonical_stages::<R>(recipe.tree, stages)?;
+        }
         self.source = Some(Source::new(stages)?);
         Ok(())
     }
