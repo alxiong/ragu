@@ -79,6 +79,7 @@ pub struct StageBuilder<
 > {
     driver: &'a mut D,
     on_finish: fn(&mut D),
+    reserved: Option<&'a [D::Wire]>,
     _marker: PhantomData<(&'dr (), R, Current, Target)>,
 }
 
@@ -90,8 +91,23 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Target: Stage<D::F, R>>
         StageBuilder {
             driver,
             on_finish,
+            reserved: None,
             _marker: PhantomData,
         }
+    }
+
+    /// Rebind a section of a composed source to its canonical inputs.
+    pub(crate) fn over_reserved(driver: &'a mut D, reserved: &'a [D::Wire]) -> Result<Self> {
+        let needed = 2 * (Target::skip_gates() + Target::num_gates() - 1);
+        if reserved.len() != needed {
+            return Err(ragu_core::Error::Initialization(
+                "incorrect reserved stage path".into(),
+            ));
+        }
+        Ok(Self {
+            reserved: Some(reserved),
+            ..Self::new(driver, |_| {})
+        })
     }
 
     /// Reserves the gates of the circuit's whole chain, its last stage and
@@ -115,16 +131,21 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Target: Stage<D::F, R>>
         // Every stage takes whole gates, two wires each, so one allocator
         // over the chain's gates allocates what one per stage does.
         let gates = Target::skip_gates() + Target::num_gates() - 1;
-        let allocator = &mut Standard::new();
-        let mut wires = Vec::with_capacity(2 * gates);
-        for _ in 0..2 * gates {
-            wires.push(allocator.alloc(self.driver, || Ok(Coeff::Zero))?);
-        }
+        let wires = match self.reserved {
+            Some(wires) => wires.to_vec(),
+            None => {
+                let allocator = &mut Standard::new();
+                (0..2 * gates)
+                    .map(|_| allocator.alloc(self.driver, || Ok(Coeff::Zero)))
+                    .collect::<Result<Vec<_>>>()?
+            }
+        };
         Ok((
             wires,
             StageBuilder {
                 driver: self.driver,
                 on_finish: self.on_finish,
+                reserved: self.reserved,
                 _marker: PhantomData,
             },
         ))
@@ -271,18 +292,30 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Current: Stage<D::F, R>, Target: Stage<D:
             });
         }
 
-        // Collect stage wires
-        let allocator = &mut Standard::new();
-        let mut wires = Vec::with_capacity(num_wires);
-        for _ in 0..num_wires {
-            wires.push(allocator.alloc(self.driver, || Ok(Coeff::Zero))?);
-        }
+        let wires = if let Some(reserved) = self.reserved {
+            let start = 2 * (Next::skip_gates() - 1);
+            reserved
+                .get(start..start + num_wires)
+                .ok_or_else(|| {
+                    ragu_core::Error::Initialization("source stage exceeds its reservation".into())
+                })?
+                .to_vec()
+        } else {
+            // Collect stage wires
+            let allocator = &mut Standard::new();
+            let mut wires = Vec::with_capacity(num_wires);
+            for _ in 0..num_wires {
+                wires.push(allocator.alloc(self.driver, || Ok(Coeff::Zero))?);
+            }
 
-        // Padding
-        while (num_wires / 2) < Next::num_gates() {
-            allocator.alloc(self.driver, || Ok(Coeff::Zero))?;
-            num_wires += 1;
-        }
+            // Padding
+            while (num_wires / 2) < Next::num_gates() {
+                allocator.alloc(self.driver, || Ok(Coeff::Zero))?;
+                num_wires += 1;
+            }
+
+            wires
+        };
 
         Ok((
             StageGuard {
@@ -293,6 +326,7 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Current: Stage<D::F, R>, Target: Stage<D:
             StageBuilder {
                 driver: self.driver,
                 on_finish: self.on_finish,
+                reserved: self.reserved,
                 _marker: PhantomData,
             },
         ))

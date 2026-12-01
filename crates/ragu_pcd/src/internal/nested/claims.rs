@@ -85,7 +85,7 @@ impl<'m, 'rx, P: Profile, F: Field, R: Rank, B: ragu_backend::Backend>
 /// the stages its claim loads, in the order it reserves them. A step
 /// reserves the bridge-hash stage without loading it, so that stage is not
 /// in its list.
-fn pageable(circuit: paging::Circuit) -> (RxIndex, Vec<RxIndex>) {
+pub(crate) fn pageable(circuit: paging::Circuit) -> (RxIndex, Vec<RxIndex>) {
     let every = || RxIndex::STAGES.into_iter().collect();
     match circuit {
         paging::Circuit::NestedCollapse => (RxIndex::INSTANCE[0], every()),

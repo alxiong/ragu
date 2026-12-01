@@ -138,6 +138,10 @@ name = "online_fp_oracles"
 test = false # Selected by the corruption job and `just ci_corruption`.
 
 [[test]]
+name = "fold_pager"
+required-features = ["test-utils", "baked-aggregator"]
+
+[[test]]
 name = "paging"
 
 [[test]]

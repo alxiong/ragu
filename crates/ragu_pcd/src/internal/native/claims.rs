@@ -183,7 +183,7 @@ fn page_stages<P: Profile>(placement: &paging::Placement) -> Vec<RxIndex> {
 /// one list. A stage a circuit reserves and whose polynomial its claim
 /// leaves out is not in the list: the circuit reserves that stage's gates
 /// and names none of its wires.
-fn loaded<P: Profile>(circuit: paging::Circuit) -> Vec<RxIndex> {
+pub(crate) fn loaded<P: Profile>(circuit: paging::Circuit) -> Vec<RxIndex> {
     use RxIndex::*;
     match circuit {
         paging::Circuit::Hashes1 => alloc::vec![Preamble, OuterError],

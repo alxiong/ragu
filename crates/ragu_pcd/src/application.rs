@@ -751,6 +751,18 @@ pub struct Application<
 impl<'params, C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: SelectableBackend>
     Application<'params, C, R, HEADER_SIZE, B>
 {
+    /// Exclusive atom ends and terminals of the registered fold sections on
+    /// the native and nested sides. Used by the offline recipe census.
+    #[cfg(feature = "test-utils")]
+    pub fn fold_intervals(
+        &self,
+    ) -> (
+        &[ragu_circuits::paging::composition::Interval],
+        &[ragu_circuits::paging::composition::Interval],
+    ) {
+        (&self.native_plans.intervals, &self.nested_plans.intervals)
+    }
+
     /// The profile's prover context, as given to
     /// [`finalize_with`](ApplicationBuilder::finalize_with): for an
     /// aggregator application, the `Decompression`

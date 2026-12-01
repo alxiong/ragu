@@ -35,7 +35,7 @@ use crate::{
 pub(super) const VIRTUAL_LIMIT: u32 = VIRTUAL - 2;
 
 /// A planning linear expression: its raw terms.
-struct Terms<F> {
+pub(super) struct Terms<F> {
     terms: Vec<(u32, F)>,
     gain: F,
 }
@@ -302,15 +302,15 @@ impl<F: Field> Recording<F> {
 
 /// The planning driver: its wires are the gates' wires or the virtual
 /// wires the circuit makes of them, each kept as made.
-struct Prober<F> {
-    recording: Recording<F>,
+pub(super) struct Prober<F> {
+    pub(super) recording: Recording<F>,
     /// For each routine the walk is within, outermost first, the
     /// invocations made within it so far.
     open: Vec<Frame>,
 }
 
 impl<F: Field> Prober<F> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Prober {
             recording: Recording {
                 atoms: Vec::new(),

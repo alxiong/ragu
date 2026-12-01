@@ -105,11 +105,11 @@ pub struct SidePlan<'a> {
 /// The protocol's typed stage for a commitment role, supplied independently
 /// of the recipe that chooses hosts and page boundaries.
 pub struct Declaration {
-    id: StageId,
-    stage: TypeId,
-    parent: TypeId,
-    values: usize,
-    first_gate: usize,
+    pub(super) id: StageId,
+    pub(super) stage: TypeId,
+    pub(super) parent: TypeId,
+    pub(super) values: usize,
+    pub(super) first_gate: usize,
 }
 
 impl Declaration {

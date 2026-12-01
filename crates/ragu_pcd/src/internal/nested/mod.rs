@@ -811,6 +811,30 @@ pub fn register_all<'params, C: ProfiledCycle, R: Rank>(
     // other pages and their masks in the extension's slots.
     use crate::profile::paging;
     let mut pages = paging::Registrar::new::<C::Profile>(true, 0);
+    macro_rules! input {
+        ($stage:ty, $role:ident) => {
+            ragu_circuits::paging::regular::Declaration::of::<C::ScalarField, R, $stage>(paging::stage_id(
+                RxIndex::$role.position::<C::Profile>(),
+            )?)
+        };
+    }
+    pages.source(&[
+        input!(
+            crate::internal::endoscalar::EndoscalarStage,
+            EndoscalarStage
+        ),
+        input!(stages::bridge_hash::Stage<C::HostCurve>, BridgeHash),
+        input!(PointsStage<C::HostCurve,C::Profile>, PointsStage),
+        input!(stages::preamble::Stage<C::HostCurve,R,C::Profile>, BridgePreamble),
+        input!(stages::s_prime::Stage<C::HostCurve,R,C::Profile>, BridgeSPrime),
+        input!(stages::inner_error::Stage<C::HostCurve,R,C::Profile>, BridgeInnerError),
+        input!(stages::outer_error::Stage<C::HostCurve,R,C::Profile>, BridgeOuterError),
+        input!(stages::ab::Stage<C::HostCurve,R,C::Profile>, BridgeAB),
+        input!(stages::query::Stage<C::HostCurve,R,C::Profile>, BridgeQuery),
+        input!(stages::f::Stage<C::HostCurve,R,C::Profile>, BridgeF),
+        input!(stages::eval::Stage<C::HostCurve,R,C::Profile>, BridgeEval),
+        input!(stages::challenges::Stage<C::HostCurve,R,C::Profile>, ChallengeStage),
+    ])?;
     // The profile's extension circuits in pages are cut and held to their
     // unpaged circuits here, once, and each page registered at its slot.
     pages.declare(C::Profile::nested_extension_pages::<C::Base, R>(params)?)?;

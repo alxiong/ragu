@@ -73,7 +73,11 @@ use core::ops::Range;
 
 use ragu_circuits::{
     Blind, CircuitExt, MaskObject,
-    paging::{Carry, Checked, Pageable, Pages, Planned},
+    paging::{
+        Carry, Checked, Pageable, Pages, Planned,
+        composition::{Interval, Source},
+        regular::{Declaration, StageId},
+    },
     polynomials::{Rank, sparse},
     registry::{CircuitIndex, Registry, RegistryBuilder},
     staging::{MultiStage, MultiStageCircuit, Stage},
@@ -88,6 +92,11 @@ use udon::field::Field;
 
 use super::{Extension, ExtensionRxs, PageCount, PageCounts, Profile, Registration, online};
 use crate::internal::{native, nested};
+
+pub(crate) fn stage_id(position: usize) -> Result<StageId> {
+    StageId::try_from(position)
+        .map_err(|_| Error::Initialization("stage index exceeds the regular recipe format".into()))
+}
 
 /// One of the fuse's internal circuits: which one it is, and what its
 /// profile pins for it, as constants of the circuit's type.
@@ -653,6 +662,8 @@ pub(crate) enum Slotted<'params, F: Field, R: Rank> {
 /// its other pages and its masks are kept until the registry reaches the
 /// extension slots they take, which come after every circuit.
 pub struct Registrar<'params, F: Field, R: Rank> {
+    source: Option<Source<F, R>>,
+    loaded: fn(Circuit) -> Result<Vec<StageId>>,
     placements: Vec<Placement>,
     schema: Vec<(&'static str, usize)>,
     owners: alloc::collections::BTreeSet<&'static str>,
@@ -680,6 +691,8 @@ pub struct Registrar<'params, F: Field, R: Rank> {
 /// where it is proven.
 #[derive(Clone, Debug)]
 pub struct Plans<F: Field> {
+    /// Checked intervals in the shared source, in registration order.
+    pub(crate) intervals: Vec<Interval>,
     /// The fuse's circuits', by paged circuit.
     fuse: Vec<Option<Planned<F>>>,
     /// The pages of the extension's paged circuits, in the order the
@@ -690,6 +703,7 @@ pub struct Plans<F: Field> {
 impl<F: Field> Default for Plans<F> {
     fn default() -> Self {
         Plans {
+            intervals: Vec::new(),
             fuse: Vec::new(),
             extension: Vec::new(),
         }
@@ -832,6 +846,23 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
                 .for_each_slot(|name, _, width| schema.push((name, width)));
         }
         Registrar {
+            source: None,
+            loaded: if nested {
+                |circuit| {
+                    nested::claims::pageable(circuit)
+                        .1
+                        .into_iter()
+                        .map(|s| stage_id(s.position::<P>()))
+                        .collect()
+                }
+            } else {
+                |circuit| {
+                    native::claims::loaded::<P>(circuit)
+                        .into_iter()
+                        .map(|s| stage_id(s.position::<P>()))
+                        .collect()
+                }
+            },
             schema,
             owners: Default::default(),
             nested,
@@ -840,6 +871,7 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             pending: placements.iter().map(|_| None).collect(),
             warmed: placements.iter().map(|_| None).collect(),
             plans: Plans {
+                intervals: Vec::new(),
                 fuse: placements.iter().map(|_| None).collect(),
                 extension: Vec::new(),
             },
@@ -848,6 +880,11 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
             user_stages: base.circuits,
             extension: Vec::new(),
         }
+    }
+
+    pub(crate) fn source(&mut self, stages: &[Declaration]) -> Result<()> {
+        self.source = Some(Source::new(stages)?);
+        Ok(())
     }
 
     /// Takes the profile's extension circuits in pages
@@ -963,21 +1000,28 @@ impl<'params, F: Field, R: Rank> Registrar<'params, F, R> {
     where
         S: Pageable<F, R> + Pinned,
         MultiStage<F, R, S>: 'params,
+        S::Last: 'static,
     {
         let which = circuit.inner().which();
-        if !matches!(
-            which,
-            Circuit::EndoscalingStep(_) | Circuit::NestedEndoscalingStep(_)
-        ) {
-            for field in ragu_circuits::paging::check_public_fields(
-                &circuit,
-                &self.schema,
-                (self.extra)(which.target(), self.header_size),
-                !self.nested,
-            )? {
-                if !self.owners.insert(field) {
-                    return refuse(which, format!("public field {field} has two owners"));
-                }
+        if let Some(source) = &mut self.source {
+            self.plans
+                .intervals
+                .push(source.section(&circuit, &(self.loaded)(which)?)?);
+        }
+        let target = which.target();
+        let schema = if target == Target::Unit {
+            &[][..]
+        } else {
+            &self.schema
+        };
+        for field in ragu_circuits::paging::check_public_fields(
+            &circuit,
+            schema,
+            (self.extra)(target, self.header_size),
+            !self.nested,
+        )? {
+            if !self.owners.insert(field) {
+                return refuse(which, format!("public field {field} has two owners"));
             }
         }
         if const { S::PAGED } {

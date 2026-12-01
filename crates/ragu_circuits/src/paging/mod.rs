@@ -230,6 +230,7 @@ use crate::{
 };
 
 mod check;
+pub mod composition;
 mod page;
 mod pager;
 mod record;
