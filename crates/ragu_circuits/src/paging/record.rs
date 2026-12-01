@@ -103,10 +103,21 @@ pub(super) struct Invocation {
     pub(super) invocations: Vec<Invocation>,
 }
 
+/// An indivisible operation in the root program. Indices identify occurrences,
+/// including consecutive calls or constraints with identical arithmetic.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Atom {
+    Gate(usize),
+    Row(usize),
+    Call(usize),
+}
+
 /// What one walk of a circuit emits: as emitted, over the gates' wires and
 /// the virtual wires the circuit makes of them, and with every wire
 /// followed back to the gates' wires.
 pub(super) struct Recording<F> {
+    /// Root operations in emission order, including the SYSTEM and reserved gates.
+    pub(super) atoms: Vec<Atom>,
     /// The gates the circuit allocates, the SYSTEM gate included.
     pub(super) num_gates: usize,
     /// The virtual wires: those [`Driver::add`] made, and the names the
@@ -270,6 +281,7 @@ impl<F: Field> Prober<F> {
     fn new() -> Self {
         Prober {
             recording: Recording {
+                atoms: Vec::new(),
                 num_gates: 0,
                 virtuals: Vec::new(),
                 adds: 0,
@@ -320,6 +332,9 @@ impl<F: Field> DriverTypes for Prober<F> {
     ) -> Result<(u32, u32, u32, u32)> {
         let gate = u32::try_from(self.recording.num_gates).expect("gate indices fit a wire");
         assert!(gate < VIRTUAL / 4, "gate indices fit a wire");
+        if self.open.is_empty() {
+            self.recording.atoms.push(Atom::Gate(gate as usize));
+        }
         self.recording.num_gates += 1;
         Ok((4 * gate, 4 * gate + 1, 4 * gate + 2, 4 * gate + 3))
     }
@@ -346,6 +361,11 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
     }
 
     fn enforce_zero(&mut self, lc: impl Fn(Self::LCenforce) -> Self::LCenforce) -> Result<()> {
+        if self.open.is_empty() {
+            self.recording
+                .atoms
+                .push(Atom::Row(self.recording.raw.len()));
+        }
         let at = self.recording.num_gates;
         self.recording.raw.push((at, lc(Terms::new()).terms));
         Ok(())
@@ -386,7 +406,12 @@ impl<'dr, F: Field> Driver<'dr> for Prober<F> {
         };
         match self.open.last_mut() {
             Some(within) => within.push(invocation),
-            None => recording.invocations.push(invocation),
+            None => {
+                recording
+                    .atoms
+                    .push(Atom::Call(recording.invocations.len()));
+                recording.invocations.push(invocation);
+            }
         }
         Ok(output)
     }

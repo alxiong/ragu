@@ -199,7 +199,14 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
     /// constraints differ, or the pages call other routines than the
     /// circuit calls.
     pub fn check(self) -> Result<Checked<F, R, S>> {
-        let ends_in_zero = super::check::check(&self)?;
+        self.check_with(None)
+    }
+
+    pub(super) fn check_with(
+        self,
+        owners: Option<&super::pager::Owners>,
+    ) -> Result<Checked<F, R, S>> {
+        let ends_in_zero = super::check::check(&self, owners)?;
         Ok(Checked {
             pages: self,
             ends_in_zero,

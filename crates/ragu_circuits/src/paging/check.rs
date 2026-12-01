@@ -32,7 +32,7 @@ enum Symbol {
 
 impl Symbol {
     fn wire(gate: usize, kind: u32) -> Result<Self> {
-        if gate == 0 {
+        if gate == 0 && kind == 3 {
             return Ok(Self::One);
         }
         let wire = u32::try_from(gate)
@@ -248,7 +248,7 @@ fn page_symbol<F: Field>(
 ) -> Result<Symbol> {
     let (gate, kind) = ((wire / 4) as usize, wire % 4);
     if gate == 0 {
-        return Ok(Symbol::One);
+        return Symbol::wire(gate, kind);
     }
     if gate >= page_body {
         // Only the last page writes the public output. Its extra gates are
@@ -358,11 +358,59 @@ fn check_routines<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>) 
     Ok(())
 }
 
+/// Match the actual call boundary, including a call over inputs alone.
+fn compare_call<F: Field>(
+    source: &Recording<F>,
+    a: &super::record::Invocation,
+    emitted: &Recording<F>,
+    b: &super::record::Invocation,
+    slots: &BTreeMap<Symbol, Form<F>>,
+    symbol: &impl Fn(u32) -> Result<Symbol>,
+) -> Result<()> {
+    if a.gates.len() != b.gates.len()
+        || a.constraints.len() != b.constraints.len()
+        || a.invocations.len() != b.invocations.len()
+    {
+        return refuse("a page changes a routine's gates, rows or nesting".into());
+    }
+    for (original, local) in a.gates.clone().zip(b.gates.clone()) {
+        if symbol(4 * local as u32)? != Symbol::wire(original, 0)? {
+            return refuse("a page changes a routine's gate map".into());
+        }
+    }
+    let check = |left, right| -> Result<()> {
+        let expected = Form::from_original(&source.expand(left));
+        let actual = Form::from_page(&emitted.expand(right), symbol)?.substitute(slots);
+        if expected.key() != actual.key() {
+            return refuse("a page changes a routine's wires or constraints".into());
+        }
+        Ok(())
+    };
+    for (left, right) in [(&a.inputs, &b.inputs), (&a.outputs, &b.outputs)] {
+        if left.len() != right.len() {
+            return refuse("a page changes a routine's arity".into());
+        }
+        for (i, j) in left.clone().zip(right.clone()) {
+            check(source.virtuals[i].clone(), emitted.virtuals[j].clone())?;
+        }
+    }
+    for (i, j) in a.constraints.clone().zip(b.constraints.clone()) {
+        check(source.raw[i].1.clone(), emitted.raw[j].1.clone())?;
+    }
+    for (left, right) in a.invocations.iter().zip(&b.invocations) {
+        compare_call(source, left, emitted, right, slots, symbol)?;
+    }
+    Ok(())
+}
+
 /// Checks the complete emitted relations, treating carry slots as
 /// independent wires until their defining equations have been found. Gives
 /// whether the circuit ends its public output with a constant zero
 /// ([`Checked::ends_in_zero`](super::Checked::ends_in_zero)).
-pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>) -> Result<bool> {
+pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(
+    paged: &Pages<F, R, S>,
+    owners: Option<&super::pager::Owners>,
+) -> Result<bool> {
     let (plan, stages, layout) = (&*paged.plan, &paged.stages, &paged.layout);
     // The stages and the layout are derived from the circuit's type, not
     // taken from the plan. A page reads the carry stage where the stage's
@@ -392,6 +440,24 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
     }
     let (original_body, original_output) = original.constraints.split_at(body_constraints);
 
+    let slots: BTreeMap<_, _> = plan
+        .slots
+        .iter()
+        .enumerate()
+        .map(|(slot, terms)| (Symbol::Slot(slot), Form::from_original(terms)))
+        .collect();
+    let mut expected_calls = vec![Vec::new(); plan.pages()];
+    if let Some(owners) = owners {
+        for (page, &start) in owners.starts.iter().enumerate() {
+            let end = owners.starts.get(page + 1).copied().unwrap_or(body_gates);
+            if !(start..end).all(|gate| place(gate).is_some_and(|(holder, _)| holder == page)) {
+                return refuse(format!("page {page} does not own its source interval"));
+            }
+        }
+        for (index, invocation) in body.invocations.iter().enumerate() {
+            expected_calls[owners.calls[index]].push(invocation);
+        }
+    }
     let mut found_body = Vec::new();
     let mut found_output = Vec::new();
     for page in 0..plan.pages() {
@@ -402,6 +468,28 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
         };
         let (gates, constraints) = (recording.num_gates, &recording.constraints);
         let page_body = layout.carry.end + plan.programs[page].gates();
+        if owners.is_some() {
+            if gates > R::blind_gate() || constraints.len() >= R::num_coeffs() {
+                return refuse(format!(
+                    "page {page} exceeds the registered gate or row budget"
+                ));
+            }
+            // The public-output writer can itself call routines. Compare the
+            // body calls using the body-only walk, which also sees empty calls.
+            let page_recording = if page + 1 == plan.pages() {
+                Recording::<F>::raw_of(&paged.last())?
+            } else {
+                Recording::<F>::raw_of(&paged.page(page))?
+            };
+            if expected_calls[page].len() != page_recording.invocations.len() {
+                return refuse(format!("page {page} changes the source invocation count"));
+            }
+            for (source, emitted) in expected_calls[page].iter().zip(&page_recording.invocations) {
+                compare_call(&body, source, &page_recording, emitted, &slots, &|wire| {
+                    page_symbol(plan, layout, page, wire, body_gates, page_body)
+                })?;
+            }
+        }
         let expected_gates = page_body
             + if page + 1 == plan.pages() {
                 output_gates
@@ -421,9 +509,12 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
         }
         let (body, output) = constraints.split_at(body_len);
         for (_, terms) in body {
-            found_body.push(Form::from_page(terms, |wire| {
-                page_symbol(plan, layout, page, wire, body_gates, page_body)
-            })?);
+            found_body.push((
+                page,
+                Form::from_page(terms, |wire| {
+                    page_symbol(plan, layout, page, wire, body_gates, page_body)
+                })?,
+            ));
         }
         let output: Vec<_> = output
             .iter()
@@ -446,7 +537,6 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
         }
     }
 
-    let mut slots = BTreeMap::new();
     let mut required = BTreeMap::<Key, usize>::new();
     for (index, combination) in plan.slots.iter().enumerate() {
         let symbol = Symbol::Slot(index);
@@ -454,11 +544,10 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
         let mut definition = source.clone();
         definition.add(symbol, -F::ONE);
         *required.entry(definition.definition_key()).or_insert(0) += 1;
-        slots.insert(symbol, source);
     }
 
     let mut remaining = Vec::new();
-    for form in found_body {
+    for (page, form) in found_body {
         let key = form.definition_key();
         if let Some(left) = required.get_mut(&key)
             && *left > 0
@@ -466,7 +555,7 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
             *left -= 1;
             continue;
         }
-        remaining.push(form);
+        remaining.push((page, form));
     }
     if required.values().any(|&left| left != 0) {
         return refuse("a carry slot lacks its defining constraint".into());
@@ -475,13 +564,34 @@ pub(super) fn check<F: Field, R: Rank, S: Pageable<F, R>>(paged: &Pages<F, R, S>
     // Body constraints may move between pages. Each extra page's ONE was
     // checked above; the last page's output-write constraints, public
     // bindings and ONE must retain their original order.
+    if let Some(owners) = owners {
+        let mut counts = BTreeMap::new();
+        for ((_, terms), &page) in original_body.iter().zip(&owners.rows) {
+            *counts
+                .entry((page, Form::from_original(terms).key()))
+                .or_insert(0usize) += 1;
+        }
+        for (page, form) in &remaining {
+            let Some(count) = counts.get_mut(&(*page, form.substitute(&slots).key())) else {
+                return refuse(format!(
+                    "page {page} emits a row outside its source interval"
+                ));
+            };
+            *count = count
+                .checked_sub(1)
+                .ok_or_else(|| Error::Initialization("duplicate source row".into()))?;
+        }
+        if counts.values().any(|&count| count != 0) {
+            return refuse("a source row is missing from its owner page".into());
+        }
+    }
     let expected: Vec<_> = original_body
         .iter()
         .map(|(_, terms)| Form::from_original(terms))
         .collect();
     let actual: Vec<_> = remaining
         .iter()
-        .map(|form| form.substitute(&slots))
+        .map(|(_, form)| form.substitute(&slots))
         .collect();
     let (expected_len, actual_len) = (expected.len(), actual.len());
     if multiset(expected) != multiset(actual) {

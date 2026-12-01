@@ -286,7 +286,7 @@ fn every_page_of_a_paged_circuit_satisfies_its_claim() -> Result<()> {
     assert!(paged.num_pages() >= 4, "the chain takes several pages");
     assert!(paged.report().slots > 0, "the chain carries values");
     assert!(holds.iter().all(|&hold| hold), "{holds:?}");
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     Ok(())
 }
 
@@ -309,7 +309,7 @@ fn the_pages_constraints_are_the_circuits() -> Result<()> {
         for held in &report.pages {
             assert!(held.gates <= layout.room());
         }
-        check::check(&cut)?;
+        check::check(&cut, None)?;
     }
     Ok(())
 }
@@ -346,7 +346,7 @@ fn drafted<S: Pageable<Fp, R>>(
 #[test]
 fn a_plan_that_miscarries_is_caught() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let draft = drafted(&paged).0;
     let (&constraint, _) = draft.links.iter().next().expect("the chain carries");
 
@@ -393,7 +393,7 @@ fn a_plan_that_miscarries_is_caught() -> Result<()> {
 #[test]
 fn a_missing_carry_definition_cannot_hide_behind_a_zero_constraint() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let (mut draft, report, recording) = drafted(&paged);
     let (&constraint, links) = draft
         .links
@@ -416,7 +416,7 @@ fn a_missing_carry_definition_cannot_hide_behind_a_zero_constraint() -> Result<(
     draft.programs[exporter].enforce_zero(Vec::new());
     let wrong = Pages::over(paged.circuit.clone(), Arc::new(draft.finish()), report);
     assert!(matches!(
-        check::check(&wrong),
+        check::check(&wrong, None),
         Err(Error::Initialization(message)) if message.to_string().contains("a carry slot lacks its defining constraint")
     ));
     Ok(())
@@ -425,14 +425,14 @@ fn a_missing_carry_definition_cannot_hide_behind_a_zero_constraint() -> Result<(
 #[test]
 fn the_public_output_keeps_its_order() -> Result<()> {
     let paged = fitted(flat(TwoOutputs), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let mut plan = (*paged.plan).clone();
     assert_eq!(plan.programs.len(), 1);
     assert_eq!(plan.programs[0].outputs.len(), 2);
     plan.programs[0].outputs.swap(0, 1);
     let wrong = Pages::over(paged.circuit.clone(), Arc::new(plan), paged.report.clone());
     assert!(matches!(
-        check::check(&wrong),
+        check::check(&wrong, None),
         Err(Error::Initialization(message)) if message.to_string().contains("public output")
     ));
     Ok(())
@@ -487,7 +487,7 @@ fn misplaced<S: Pageable<Fp, R>>(
 /// Whether the check refuses `paged` for `what`.
 fn refused<S: Pageable<Fp, R>>(paged: &Pages<Fp, R, S>, what: &str) -> bool {
     matches!(
-        check::check(paged),
+        check::check(paged, None),
         Err(Error::Initialization(message)) if message.to_string().contains(what)
     )
 }
@@ -495,7 +495,7 @@ fn refused<S: Pageable<Fp, R>>(paged: &Pages<Fp, R, S>, what: &str) -> bool {
 #[test]
 fn a_plan_that_misplaces_a_gate_is_caught() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let last = paged.num_pages() - 1;
     assert!(last >= 2, "the chain takes several pages");
     assert!(!paged.layout().carry.is_empty(), "the chain carries values");
@@ -507,7 +507,7 @@ fn a_plan_that_misplaces_a_gate_is_caught() -> Result<()> {
     // Two gates of a page at each other's place: the page's constraints
     // are then over other gates than the circuit's.
     let wrong = misplaced(&paged, |plan| plan.held[0].swap(0, 1));
-    assert!(check::check(&wrong).is_err());
+    assert!(check::check(&wrong, None).is_err());
 
     // A gate that is not the circuit's.
     let wrong = misplaced(&paged, |plan| plan.held[0][0] = u32::MAX);
@@ -567,7 +567,7 @@ fn a_circuit_that_walks_otherwise_than_it_was_cut_is_refused() -> Result<()> {
     let longer = Arc::new(AtomicBool::new(false));
     let paged = fitted(flat(Fickle(longer.clone())), 8)?;
     assert!(paged.num_pages() > 1, "the squarings take several pages");
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let witness = Fp::from(3u64);
     paged.capture(witness)?;
 
@@ -585,7 +585,7 @@ fn a_circuit_that_walks_otherwise_than_it_was_cut_is_refused() -> Result<()> {
 #[test]
 fn a_plan_out_of_shape_is_caught() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     assert!(paged.report().slots > 2, "the chain carries several values");
 
     // A plan says nothing of the circuit's stages, of its carry stage's
@@ -953,7 +953,7 @@ fn a_gate_is_placed_with_the_first_gate_it_feeds() -> Result<()> {
     let witness = Fp::from(3u64);
     let paged = Pages::cut_within(MultiStage::new(Flat::<_, 16>(Batch::<40>)), 4, 34)?;
     assert!(paged.report().slots <= 3 * 3, "{:?}", paged.report().cuts);
-    check::check(&paged)?;
+    check::check(&paged, None)?;
 
     let captured = paged.capture(witness)?;
     let carry = paged.carry_rx(Blind::<Fp>::random(&mut rand::rng()), &captured.carry)?;
@@ -978,7 +978,7 @@ fn a_cut_that_fits_as_allocated_is_taken() -> Result<()> {
     // every square a cut between the squares and the product carries.
     let limit = Stages::of::<Fp, R, Flat<Batch<40>>>().carry_gates().end + 25;
     let paged = Pages::cut_within(flat(Batch::<40>), 4, limit)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     assert!(paged.plan.held.iter().flatten().is_sorted());
     assert!(paged.report().slots > 3 * 3, "{:?}", paged.report().cuts);
     Ok(())
@@ -1092,7 +1092,7 @@ fn a_circuit_without_gates_pages_too() -> Result<()> {
     assert_eq!(paged.num_pages(), 2);
     assert_eq!(paged.report().slots, 0);
     assert_eq!(paged.report().num_gates, stages.own_start());
-    check::check(&paged)?;
+    check::check(&paged, None)?;
 
     // Each page's claim, on both stages and the carry stage, which holds
     // nothing: every page loads both stages, so nothing is carried, and
@@ -1182,7 +1182,7 @@ fn a_cut_falls_between_blocks() -> Result<()> {
     let circuit = Blocks::<1024>;
     assert_eq!(own_gates(&circuit)?, 7 * GRID + 1);
     let paged = Pages::cut_within(flat(circuit), 20, 647)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let report = paged.report();
     assert!(report.pages.iter().filter(|page| page.gates > 0).count() > 1);
     assert!(
@@ -1260,7 +1260,7 @@ fn a_routine_is_not_cut() -> Result<()> {
     let routines: Vec<_> = recording.routines().cloned().collect();
     assert_eq!(routines.len(), 30);
     let paged = Pages::cut_within(flat(Called::<30>), 3, 354)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let draft = drafted(&paged).0;
     for routine in routines {
         assert_eq!(routine.len(), 6);
@@ -1278,7 +1278,7 @@ fn a_routine_is_not_cut() -> Result<()> {
 #[test]
 fn a_plan_that_splits_a_routine_is_caught() -> Result<()> {
     let paged = Pages::cut_within(flat(Called::<30>), 3, 354)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let recording = Recording::of(&flat(Called::<30>))?;
     let routine = recording.routines().next().cloned().expect("a routine");
     // The routine's last gate and the gate the page allocates before the
@@ -1428,7 +1428,7 @@ fn a_recording_keeps_the_calls() -> Result<()> {
     // pages of the circuit are still the circuit's.
     let paged = fitted(flat(Wrapped::<5>), 20)?;
     assert!(paged.num_pages() > 1);
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     Ok(())
 }
 
@@ -1443,7 +1443,7 @@ fn compiled<S: Pageable<Fp, R>>(
 #[test]
 fn a_program_that_names_a_wire_it_does_not_hold_is_refused() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let one = Coeff::Arbitrary(Fp::ONE);
     let refusal = "names a wire it does not hold";
 
@@ -1483,7 +1483,7 @@ fn a_program_that_names_a_wire_it_does_not_hold_is_refused() -> Result<()> {
 #[test]
 fn a_dropped_constraint_is_caught() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let page = paged.num_pages() / 2;
     let constraints = paged.plan.programs[page].constraints();
     assert!(constraints > 2, "a page in the middle enforces constraints");
@@ -1496,7 +1496,7 @@ fn a_dropped_constraint_is_caught() -> Result<()> {
         let wrong = compiled(&paged, |plan| {
             plan.programs[page].drop_constraint(dropped);
         });
-        assert!(check::check(&wrong).is_err(), "constraint {dropped}");
+        assert!(check::check(&wrong, None).is_err(), "constraint {dropped}");
         missing += usize::from(refused(&wrong, "constraints are not the circuit's"));
     }
     assert!(missing > 0, "a constraint of the circuit's was dropped");
@@ -1509,11 +1509,11 @@ fn a_dropped_constraint_is_caught() -> Result<()> {
             let filler = plan.programs[page].constraint(other).clone();
             *plan.programs[page].constraint(dropped) = filler;
         });
-        assert!(check::check(&wrong).is_err(), "constraint {dropped}");
+        assert!(check::check(&wrong, None).is_err(), "constraint {dropped}");
         let wrong = compiled(&paged, |plan| {
             plan.programs[page].constraint(dropped).clear();
         });
-        assert!(check::check(&wrong).is_err(), "constraint {dropped}");
+        assert!(check::check(&wrong, None).is_err(), "constraint {dropped}");
     }
     Ok(())
 }
@@ -1523,7 +1523,7 @@ fn a_slot_no_page_writes_cannot_be_read() -> Result<()> {
     // A carry stage of three values takes two gates: the last wire of the
     // second is padding, and the chain writes one slot of the three.
     let paged = fitted(MultiStage::new(Flat::<_, 3>(Chain::<40, 50>)), 24)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let carry = paged.layout().carry.clone();
     assert_eq!((carry.len(), paged.plan.slots.len()), (2, 1));
     let last = paged.num_pages() - 1;
@@ -1552,7 +1552,7 @@ fn a_slot_no_page_writes_cannot_be_read() -> Result<()> {
 #[test]
 fn a_slot_is_written_by_the_page_that_holds_its_wires() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let carry = paged.layout().carry.clone();
     let slot = |wire: u32| wire & VIRTUAL == 0 && carry.contains(&((wire / 4) as usize));
     // The first page reads no slot, so a constraint of its own that names
@@ -1584,7 +1584,7 @@ fn a_slot_is_written_by_the_page_that_holds_its_wires() -> Result<()> {
 #[test]
 fn pages_planned_for_another_circuit_are_refused() -> Result<()> {
     let paged = fitted(flat(Chain::<100, 3>), 8)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     // The same plan over a circuit it was not cut from.
     let other = Pages::planned(flat(Chain::<100, 5>), &paged.plan());
     assert!(other.check().is_err());
@@ -1840,7 +1840,7 @@ fn pages_hold<S: Pageable<Fp, R>>(
     last: impl Fn(&sparse::Polynomial<Fp, R>) -> Result<bool>,
     stages: Option<&sparse::Polynomial<Fp, R>>,
 ) -> Result<()> {
-    check::check(paged)?;
+    check::check(paged, None)?;
     let pages = paged.num_pages();
 
     let mut loaded = paged.carry_rx(Blind::<Fp>::random(&mut rand::rng()), &captured.carry)?;
@@ -2080,7 +2080,7 @@ fn first_routine(plan: &mut Plan<Fp>) -> &mut Arc<Body<Fp>> {
 #[test]
 fn a_page_that_calls_another_routine_is_caught() -> Result<()> {
     let paged = fitted(flat(Called::<5>), 20)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let wrong = compiled(&paged, |plan| {
         let call = first_routine(plan);
         *call = Arc::new(call.changed(|steps| {
@@ -2100,7 +2100,7 @@ fn a_page_that_calls_another_routine_is_caught() -> Result<()> {
 #[test]
 fn a_constraint_dropped_within_a_routine_is_caught() -> Result<()> {
     let paged = fitted(flat(Called::<5>), 20)?;
-    check::check(&paged)?;
+    check::check(&paged, None)?;
     let wrong = compiled(&paged, |plan| {
         let call = first_routine(plan);
         *call = Arc::new(call.changed(|steps| {
@@ -2112,5 +2112,35 @@ fn a_constraint_dropped_within_a_routine_is_caught() -> Result<()> {
         }));
     });
     assert!(refused(&wrong, "constraints are not the circuit's"));
+    Ok(())
+}
+
+#[test]
+fn pinned_atom_ends_keep_nested_calls_and_root_rows_on_their_owner() -> Result<()> {
+    let circuit = Arc::new(flat(Wrapped::<2>));
+    let source = Recording::of(&*circuit)?;
+    let end = source.atoms.len() - 1;
+    let first_call = source.atoms[1..]
+        .iter()
+        .position(|atom| matches!(atom, Atom::Call(_)))
+        .unwrap();
+    let cuts = [first_call, first_call + 1, end];
+    let checked = Pages::from_ends(circuit.clone(), &cuts)?;
+    assert_eq!(
+        checked.pages().report().pages[1].gates,
+        source.invocations[0].gates.len()
+    );
+    for bad in [&[][..], &[0, end], &[end, end], &[end - 1], &[end + 1]] {
+        assert!(Pages::from_ends(circuit.clone(), bad).is_err());
+    }
+    // A trailing page may contain only constraints about earlier gates.
+    let circuit = flat(Linked {
+        gates: 3,
+        extra: &[],
+        output: Some(0),
+    });
+    let checked = Pages::from_ends(circuit, &[3, 4, 5])?;
+    assert_eq!(checked.pages().report().pages[2].gates, 0);
+    assert!(checked.pages().report().slots > 0);
     Ok(())
 }

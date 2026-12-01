@@ -20,8 +20,8 @@ use ragu_core::{Coeff, Error, Result};
 use udon::field::Field;
 
 use super::{
-    Layout, ONE, PageReport, Pageable, Pages, PagingReport, Plan, Stages, VIRTUAL,
-    record::{Invocation, Recording, VIRTUAL_LIMIT},
+    Layout, ONE, PageReport, Pageable, Pages, PagingReport, Plan, Stages, VIRTUAL, diverged,
+    record::{Atom, Invocation, Recording, VIRTUAL_LIMIT},
     refuse,
     replay::{Body, Program, Step, Terms},
 };
@@ -1106,20 +1106,23 @@ impl<F: Field> Arranger<'_, F> {
         );
     }
 
-    /// The page that invocations a routine, and the slots it reads for each wire
+    /// The page that calls a routine, and the slots it reads for each wire
     /// of the routine's input, which are added to `invocations`.
     fn invoke(
         &mut self,
         recording: &Recording<F>,
         invocation: &Invocation,
         invocations: &mut Vec<(u32, Vec<Vec<Link<F>>>)>,
+        owner: Option<usize>,
     ) -> usize {
         let on = if invocation.gates.is_empty() {
             invocation.gates.start.checked_sub(1)
         } else {
             Some(invocation.gates.start)
         };
-        let caller = on.and_then(|gate| self.page_of(gate)).unwrap_or(0);
+        let caller = owner
+            .or_else(|| on.and_then(|gate| self.page_of(gate)))
+            .unwrap_or(0);
         let links = invocation
             .inputs
             .clone()
@@ -1190,12 +1193,73 @@ impl<F: Field> Arranger<'_, F> {
     }
 }
 
+/// Ownership derived from the source order and the recipe's exclusive ends.
+pub(super) struct Owners {
+    pub(super) starts: Vec<usize>,
+    pub(super) rows: Vec<usize>,
+    pub(super) calls: Vec<usize>,
+}
+
+impl Owners {
+    pub(super) fn from_ends<F: Field>(
+        source: &Recording<F>,
+        first: usize,
+        ends: &[usize],
+    ) -> Result<Self> {
+        let atoms = source
+            .atoms
+            .get(first..)
+            .filter(|_| {
+                source.atoms[..first]
+                    .iter()
+                    .enumerate()
+                    .all(|(index, atom)| matches!(atom, Atom::Gate(gate) if *gate == index))
+            })
+            .ok_or_else(|| diverged("the source must reserve its staged inputs first"))?;
+        if ends.is_empty()
+            || ends.last() != Some(&atoms.len())
+            || (ends[0] == 0 && ends.len() != 1)
+            || ends.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return refuse(format!(
+                "page ends {ends:?} must partition {} source atoms",
+                atoms.len()
+            ));
+        }
+        let mut owners = Self {
+            starts: Vec::with_capacity(ends.len()),
+            rows: vec![0; source.raw.len()],
+            calls: vec![0; source.invocations.len()],
+        };
+        let mut begin = 0;
+        let mut gate = first;
+        for (page, &end) in ends.iter().enumerate() {
+            owners.starts.push(gate);
+            for atom in &atoms[begin..end] {
+                match *atom {
+                    Atom::Gate(_) => gate += 1,
+                    Atom::Row(index) => owners.rows[index] = page,
+                    Atom::Call(index) => {
+                        let call = &source.invocations[index];
+                        owners.calls[index] = page;
+                        owners.rows[call.constraints.clone()].fill(page);
+                        gate += call.gates.len();
+                    }
+                }
+            }
+            begin = end;
+        }
+        Ok(owners)
+    }
+}
+
 /// Homes `recording`'s constraints on the pages of `layout`.
 fn arrange<F: Field>(
     recording: &Recording<F>,
     placement: &Placement,
     stages: &Stages,
     layout: Layout,
+    owners: Option<&Owners>,
 ) -> Result<(Draft<F>, PagingReport)> {
     stages.check()?;
     let pages = stages.num_pages();
@@ -1297,7 +1361,8 @@ fn arrange<F: Field>(
         while let Some(invocation) =
             next.next_if(|invocation| invocation.constraints.start == index)
         {
-            caller = arranger.invoke(recording, invocation, &mut invocations);
+            let owner = owners.map(|o| o.calls[invocations.len()]);
+            caller = arranger.invoke(recording, invocation, &mut invocations, owner);
             within = invocation.constraints.clone();
         }
         if within.contains(&index) {
@@ -1306,14 +1371,15 @@ fn arrange<F: Field>(
             continue;
         }
         let index = u32::try_from(index).expect("constraints fit a u32");
-        let (home, read) = arranger.home(terms, None, *at);
+        let (home, read) = arranger.home(terms, owners.map(|o| o.rows[index as usize]), *at);
         homes.push(u32::try_from(home).expect("pages fit a u32"));
         if !read.is_empty() {
             links.insert(index, read);
         }
     }
     for invocation in next {
-        arranger.invoke(recording, invocation, &mut invocations);
+        let owner = owners.map(|o| o.calls[invocations.len()]);
+        arranger.invoke(recording, invocation, &mut invocations, owner);
     }
     // The public output binds one instance polynomial, so one page holds
     // every wire of it: the last.
@@ -1382,6 +1448,40 @@ fn arrange<F: Field>(
 }
 
 impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
+    /// Interprets pinned exclusive source-atom ends on the circuit's stage
+    /// chain. Each root gate, root constraint and entire outermost invocation
+    /// counts as one atom after the reserved inputs. No search runs here.
+    ///
+    /// # Errors
+    ///
+    /// Rejects malformed cuts, exhausted stage capacity, an oversized page,
+    /// or emitted page relations that fail translation validation.
+    pub fn from_ends(
+        circuit: impl Into<Arc<MultiStage<F, R, S>>>,
+        ends: &[usize],
+    ) -> Result<super::Checked<F, R, S>> {
+        let circuit = circuit.into();
+        let stages = Stages::of::<F, R, S>().pages(ends.len());
+        let recording = Recording::of(&*circuit)?;
+        let owners = Owners::from_ends(&recording, stages.own_start(), ends)?;
+        let layout = Layout {
+            own_start: stages.own_start(),
+            carry: stages.carry_gates(),
+            limit: R::blind_gate(),
+            starts: owners.starts.clone(),
+        };
+        let placement = Placement::allocated(&recording, layout.own_start);
+        let (mut draft, report) = arrange(&recording, &placement, &stages, layout, Some(&owners))?;
+        if report.slots > stages.carry {
+            return refuse(format!(
+                "pinned cut needs {} carry slots, stage holds {}",
+                report.slots, stages.carry
+            ));
+        }
+        draft.compile(&recording);
+        Self::over(circuit, Arc::new(draft.finish()), report).check_with(Some(&owners))
+    }
+
     /// Cuts `circuit` into `pages` pages, in polynomials of rank `R`: each
     /// page holds what it has room for past the circuit's stages and its
     /// carry stage, and the cuts are placed where the pages then carry
@@ -1441,7 +1541,7 @@ impl<F: Field, R: Rank, S: Pageable<F, R>> Pages<F, R, S> {
         let cut = |placement: Placement| -> Result<_> {
             let costs = Costs::of(&recording, &placement, stages);
             let layout = Layout::fit(&costs, recording.num_gates, stages, limit)?;
-            let planned = arrange(&recording, &placement, stages, layout)?;
+            let planned = arrange(&recording, &placement, stages, layout, None)?;
             let slots = planned.1.slots;
             // An over-capacity placement contributes only its slot count.
             Ok((slots, (slots <= stages.carry).then_some(planned)))
