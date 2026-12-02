@@ -292,8 +292,9 @@ mod tests {
     use alloc::vec::Vec;
 
     use ragu_circuits::{
+        Blind,
         polynomials::WalletRank,
-        staging::{StageExt, StageReader, stage_wire_indices, wires_of},
+        staging::{StageExt, StageReader, stage_wire_indices, wire_degree, wires_of},
     };
     use ragu_core::pasta::EqAffine;
 
@@ -334,6 +335,58 @@ mod tests {
         }
         assert_eq!(reader.read(indices[SIGN_INDEX]), -F::ONE);
         assert_eq!(reader.read(indices[BETA_INDEX]), beta);
+
+        // Each named value is at the a wire of the stage's i-th gate.
+        let skip =
+            <Stage<EqAffine, R, Standard> as ragu_circuits::staging::Stage<F, R>>::skip_gates();
+        for (i, &index) in indices.iter().enumerate() {
+            assert_eq!(
+                wire_degree::<R>(index),
+                2 * R::n() - 1 - skip - i,
+                "value {i}"
+            );
+        }
+        Ok(())
+    }
+
+    /// The stage polynomial, coefficient for coefficient: alpha at the
+    /// SYSTEM gate's $a$ wire, the eight lifts, the sign and $\beta$ at the
+    /// $a$ wires of the stage's ten gates, the blind at the blind gate, and
+    /// zero elsewhere. The native side recomputes the commitment from these
+    /// degrees ([`StageExt::generator_index_for_a`]).
+    #[test]
+    fn stage_polynomial_is_pinned() -> Result<()> {
+        type R = WalletRank;
+        type F = ragu_core::pasta::Fq;
+        type S = Stage<EqAffine, R, Standard>;
+        let n = R::n();
+        let skip = <S as ragu_circuits::staging::Stage<F, R>>::skip_gates();
+        let lifts: [F; NUM] = core::array::from_fn(|i| F::from(3 + i as u64));
+        let beta = F::from(99);
+        let blinds = [
+            Blind::from(F::ZERO),
+            Blind {
+                alpha: F::from(11),
+                gate: [F::from(12), F::from(13)],
+            },
+        ];
+        for base_case in [false, true] {
+            let witness = Witness::new(lifts, base_case, beta);
+            let sign = if base_case { F::ONE } else { -F::ONE };
+            for blind in blinds {
+                let rx = <S as StageExt<F, R>>::rx(blind, &witness)?;
+                let mut expected = alloc::vec![F::ZERO; 4 * n];
+                expected[2 * n - 1] = blind.alpha;
+                for (i, value) in lifts.iter().chain(&[sign, beta]).enumerate() {
+                    let degree = 2 * n - 1 - skip - i;
+                    assert_eq!(degree, <S as StageExt<F, R>>::generator_index_for_a(i));
+                    expected[degree] = *value;
+                }
+                expected[2 * n - 1 - R::blind_gate()] = blind.gate[0];
+                expected[4 * n - 1 - R::blind_gate()] = blind.gate[1];
+                assert_eq!(rx.iter_coeffs().collect::<Vec<_>>(), expected);
+            }
+        }
         Ok(())
     }
 }

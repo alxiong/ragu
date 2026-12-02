@@ -104,3 +104,48 @@ where
 {
     Ok(B::sparse_commit_to_affine(&rx::<C, R>(o1)?, generators))
 }
+
+#[cfg(test)]
+mod tests {
+    use alloc::{vec, vec::Vec};
+
+    use ragu_backend::ReferenceBackend;
+    use ragu_circuits::polynomials::WalletRank;
+    use ragu_core::{
+        Cycle, FixedGenerators,
+        pasta::{EpAffine, EqAffine, Fp, Fq, Pasta},
+    };
+    use udon::curve::{Affine, Projective};
+
+    use super::*;
+
+    /// The stage holds the point in one gate, $x$ at its $a$ wire and $y$
+    /// at its $d$ wire, and nothing else, so its digest is
+    /// $x \cdot G_i + y \cdot G_j$ at the degrees of those two wires.
+    #[test]
+    fn stage_polynomial_and_digest_are_pinned() -> Result<()> {
+        type R = WalletRank;
+        let n = R::n();
+        let skip = <Stage<EqAffine> as ragu_circuits::staging::Stage<Fq, R>>::skip_gates();
+        let (x_degree, y_degree) = (2 * n - 1 - skip, 4 * n - 1 - skip);
+
+        let o1 = (EqAffine::generator() * Fp::from(5)).to_affine();
+        let (x, y) = o1.coordinates().expect("not the identity");
+        let mut expected = vec![Fq::ZERO; 4 * n];
+        expected[x_degree] = x;
+        expected[y_degree] = y;
+        assert_eq!(
+            rx::<EqAffine, R>(o1)?.iter_coeffs().collect::<Vec<_>>(),
+            expected
+        );
+
+        let generators = Pasta::nested_generators(crate::pasta::baked());
+        let g = generators.g();
+        let manual: EpAffine = (g[x_degree] * x + g[y_degree] * y).to_affine();
+        assert_eq!(
+            digest::<ReferenceBackend, EqAffine, EpAffine, R, _>(o1, generators)?,
+            manual
+        );
+        Ok(())
+    }
+}
