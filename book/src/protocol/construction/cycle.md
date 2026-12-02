@@ -96,7 +96,10 @@ wires, an endoscaling selects each digit's multiple of $C$ in two gates rather
 than three, which brings its cost from $480$ gates to $433$. The products are
 worth their wires when many circuits scale by one endoscalar, as the circuits of
 a [walk](walks.md) do: they are allocated once, in a stage that those circuits
-share.
+share. There each digit fills one gate,
+$(e_{1,i} e_{2,i},\ s'_i,\ e_{1,i} e_{2,i} s'_i,\ 1 - e_{1,i})$, whose two
+equations an honest digit satisfies, and the other $49$ bits fill gates two to
+a gate: $72$ gates, where two values to a gate take $119$.
 
 [^injective]: The formula of the lift also defines an element of the ring
     $\mathbb{Z}[\lambda]$, in which $\lambda^2 + \lambda + 1 = 0$. There the

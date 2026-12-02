@@ -48,6 +48,27 @@ checker — agree on wire layout before any wire values are computed.
    the gadget structure, then maps each emulator wire onto its reserved
    position via a stateful [`WireMap`][wiremap-trait].
 
+## Stages that emit their gates
+
+By default a stage's polynomial holds the wires of its output two to a gate,
+at the $a$ and $d$ wires, in the order the output traverses them, and the gates
+its `witness` emits are discarded. A stage can instead commit the gates its
+`witness` emits: its [`Stage::gates`][stage-gates] returns their number, which
+[`count_gates`][count-gates] counts by running the `witness` without a
+witness. Each `gate` the `witness` emits is a gate of the stage, all four of its
+wires, in emission order; passing the gate's extra token to `assign_extra` sets
+its $d$ wire, and dropping it leaves $d$ zero. A gadget helper that emits gates
+adds them too, so a `witness` can mix full gates with values that an
+[`Allocator`][allocator] pairs two to a gate. Every wire of the output must be a
+wire of one of these gates.
+
+The builder walks such a `witness` once to find the gate and column of each
+output wire, and hands each the reserved wire at its place;
+[`StageExt::rx`][stagemask-rx] records the gates the `witness` emits. The
+gates must be the same whatever the witness, and each must satisfy its
+equations, which every circuit that loads the stage enforces on the combined
+trace as it does for any reserved gate.
+
 ## Gadget invariants
 
 Even if gadgets are fungible (see the [fungibility section][fungibility]
@@ -134,6 +155,8 @@ have been silently dropped: only the post-stage real-driver work counts.
 [ragu-circuits]: https://docs.rs/ragu_circuits/latest/ragu_circuits/
 [stage-trait]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/trait.Stage.html
 [stage-witness]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/trait.Stage.html#tymethod.witness
+[stage-gates]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/trait.Stage.html#method.gates
+[count-gates]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/fn.count_gates.html
 [multistage-trait]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/trait.MultiStageCircuit.html
 [stagebuilder-type]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/struct.StageBuilder.html
 [stageguard-type]: https://docs.rs/ragu_circuits/latest/ragu_circuits/staging/struct.StageGuard.html
@@ -147,6 +170,7 @@ have been silently dropped: only the post-stage real-driver work counts.
 [wiremap-trait]: ragu_core::convert::WireMap
 [emulator]: ragu_core::drivers::emulator::Emulator
 [consistent-trait]: ragu_primitives::consistent::Consistent
+[allocator]: ragu_primitives::allocator::Allocator
 [point-gadget]: ragu_primitives::point::Point
 [gadget-trait]: ragu_core::gadgets::Gadget
 [fungibility]: ../guide/gadgets/index.md#fungibility
