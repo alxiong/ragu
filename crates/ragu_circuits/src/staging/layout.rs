@@ -25,7 +25,10 @@ use ragu_core::{
 use udon::field::Field;
 
 use super::Stage;
-use crate::polynomials::{Rank, sparse};
+use crate::{
+    paging::{DERIVED, Shadow},
+    polynomials::{Rank, sparse},
+};
 
 /// A driver that is never driven: its `usize` wires let a stage gadget be
 /// rebound onto reservation indices, exactly as [`StageGuard`](super::StageGuard)
@@ -96,6 +99,11 @@ impl<F: Field> WireMap<F> for WireCollector<F> {
     type Dst = Indexed<F>;
 
     fn convert_wire(&mut self, wire: &usize) -> Result<usize> {
+        if *wire == <Indexed<F> as Driver<'_>>::ONE {
+            return Err(ragu_core::Error::InvalidWitness(
+                "a stage wire without a reservation index: a b or c wire".into(),
+            ));
+        }
         self.wires.push(*wire);
         Ok(*wire)
     }
@@ -103,6 +111,11 @@ impl<F: Field> WireMap<F> for WireCollector<F> {
 
 /// The reservation indices of a sub-gadget of a stage output rebound by
 /// [`stage_wire_indices`] (a `Point` yields its two coordinates).
+///
+/// # Errors
+///
+/// Fails on a $b$ or $c$ wire of a stage that commits its own gates, which
+/// has no reservation index.
 pub fn wires_of<'dr, F: Field, G: Gadget<'dr, Indexed<F>>>(gadget: &G) -> Result<Vec<usize>> {
     let mut collector = WireCollector::<F> {
         wires: Vec::new(),
@@ -115,22 +128,64 @@ pub fn wires_of<'dr, F: Field, G: Gadget<'dr, Indexed<F>>>(gadget: &G) -> Result
 /// The reservation indices of the wires `select` picks from stage `S`'s
 /// output gadget.
 ///
-/// Runs the stage on the counter emulator, as `configure_stage` does to lay
-/// the stage out, then rebinds the gadget onto indices starting at the
-/// stage's first reserved wire — `2 · (skip_gates − 1)` wires precede it,
-/// two per gate of every ancestor stage, the SYSTEM gate aside.
+/// Runs the stage without a witness, as `configure_stage` does to lay the
+/// stage out, then rebinds the gadget onto indices starting at the stage's
+/// first reserved wire — `2 · (skip_gates − 1)` wires precede it, two per
+/// gate of every ancestor stage, the SYSTEM gate aside. A stage that
+/// commits its own gates ([`Stage::gates`]) names the $a$ and $d$ wires of
+/// its gates the same way, and fails on a $b$ or $c$ wire.
 pub fn stage_wire_indices<F: Field, R: Rank, S: Stage<F, R> + Default>(
     select: impl for<'dst> FnOnce(Bound<'dst, Indexed<F>, S::OutputKind>) -> Result<Vec<usize>>,
 ) -> Result<Vec<usize>> {
-    let mut counter = Emulator::counter();
+    let first = 2 * (S::skip_gates() - 1);
     let stage = S::default();
-    let gadget = stage.witness(&mut counter, Empty)?;
-    let mut indexer = Indexer::<F> {
-        next: 2 * (S::skip_gates() - 1),
-        _marker: PhantomData,
+    let rebound = if S::gates().is_some() {
+        let mut shadow = Shadow::<F, Empty>::new();
+        stage
+            .witness(&mut shadow, Empty)?
+            .map(&mut GateIndexer::<F> {
+                first,
+                _marker: PhantomData,
+            })?
+    } else {
+        let mut counter = Emulator::counter();
+        stage.witness(&mut counter, Empty)?.map(&mut Indexer::<F> {
+            next: first,
+            _marker: PhantomData,
+        })?
     };
-    let rebound = gadget.map(&mut indexer)?;
     select(rebound)
+}
+
+/// Gives each wire of a stage that commits its own gates, walked on
+/// [`Shadow`], the reservation index of the $a$ or $d$ wire it sits at:
+/// the index that wire has in a stage that packs its values. Its $b$ and
+/// $c$ wires have none, and get [`Indexed`]'s `ONE`, which [`wires_of`]
+/// refuses.
+struct GateIndexer<F> {
+    first: usize,
+    _marker: PhantomData<F>,
+}
+
+impl<F: Field> WireMap<F> for GateIndexer<F> {
+    type Src = Shadow<F, Empty>;
+    type Dst = Indexed<F>;
+
+    fn convert_wire(&mut self, wire: &u32) -> Result<usize> {
+        // The walk's gate 0 is the SYSTEM gate, which the stage does not
+        // hold, and a wire flagged `DERIVED` is a linear combination.
+        let gate = (wire & DERIVED == 0)
+            .then_some((*wire / 4) as usize)
+            .and_then(|gate| gate.checked_sub(1));
+        match (gate, wire % 4) {
+            (Some(gate), 0) => Ok(self.first + 2 * gate),
+            (Some(gate), 3) => Ok(self.first + 2 * gate + 1),
+            (Some(_), _) => Ok(<Indexed<F> as Driver<'_>>::ONE),
+            (None, _) => Err(ragu_core::Error::InvalidWitness(
+                "a stage outputs a wire that none of its gates holds".into(),
+            )),
+        }
+    }
 }
 
 /// The degree at which a stage rx polynomial carries the value at

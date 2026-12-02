@@ -1,7 +1,11 @@
 use alloc::{string::ToString, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    marker::PhantomData,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use ragu_core::{
+    Coeff,
     drivers::{Driver, DriverValue, LinearExpression},
     gadgets::{Bound, Kind},
     maybe::Maybe,
@@ -19,7 +23,7 @@ use super::{pager::*, record::*, *};
 use crate::{
     Blind, Circuit, CircuitExt, WiringObject, WithAux, floor_planner, into_wiring_object,
     polynomials::sparse,
-    staging::{MultiStage, StageBuilder, StageExt},
+    staging::{MultiStage, StageBuilder, StageExt, count_gates},
     wiring::monomials::{Monomial, Monomials},
 };
 
@@ -289,7 +293,7 @@ fn the_pages_constraints_are_the_circuits() -> Result<()> {
     // Whatever the cut.
     for page_gates in [1, 2, 3, 5, 8, 13, 28, 1 << 20] {
         fitted(flat(Chain::<100, 3>), page_gates)?.check()?;
-        fitted(MultiStage::new(Seeded::<90>), page_gates)?.check()?;
+        fitted(MultiStage::new(Seeded::<90>(PhantomData)), page_gates)?.check()?;
     }
     // In polynomials of fifty-seven gates, over a carry stage of
     // sixty-four values, in as many pages as that takes and in more.
@@ -669,7 +673,7 @@ fn a_recording_is_the_registered_polynomial() -> Result<()> {
     // enough for one polynomial, with a stage and without.
     assert_eq!(recorded(&Chain::<20, 3>)?, registered(Chain::<20, 3>)?);
     assert_eq!(recorded(&TwoOutputs)?, registered(TwoOutputs)?);
-    let small = || MultiStage::<Fp, R, _>::new(Seeded::<20>);
+    let small = || MultiStage::<Fp, R, _>::new(Seeded::<20>(PhantomData));
     assert_eq!(recorded(&small())?, registered(small())?);
 
     // And of every page, which is what a registry holds of a paged
@@ -677,7 +681,7 @@ fn a_recording_is_the_registered_polynomial() -> Result<()> {
     // circuit that calls routines are among them.
     pages_are_recorded(&fitted(flat(Chain::<100, 3>), 8)?)?;
     pages_are_recorded(&fitted(flat(TwoOutputs), 1)?)?;
-    pages_are_recorded(&fitted(MultiStage::new(Seeded::<90>), 8)?)?;
+    pages_are_recorded(&fitted(MultiStage::new(Seeded::<90>(PhantomData)), 8)?)?;
     pages_are_recorded(&fitted(flat(Called::<5>), 8)?)
 }
 
@@ -726,22 +730,73 @@ impl Stage<Fp, R> for Seeds {
     }
 }
 
-/// `LEN` squarings, each followed by adding one of the stage's values:
-/// a circuit over a stage that every page reads.
-struct Seeded<const LEN: usize>;
+/// [`Seeds`]' four values in the two gates the stage emits, at every wire:
+/// $(s_0, s_1, s_2, 0)$, where $s_2 = s_0 s_1$, and $(0, 0, 0, s_3)$.
+#[derive(Default)]
+struct Rowed;
 
-impl<const LEN: usize> Seeded<LEN> {
+impl Stage<Fp, R> for Rowed {
+    type Parent = ();
+    type Witness<'source> = [Fp; 4];
+    type OutputKind = Kind![Fp; FixedVec<Element<'_, _>, ConstLen<4>>];
+
+    fn values() -> usize {
+        4
+    }
+
+    fn gates() -> Option<usize> {
+        Some(count_gates::<Fp, R, Self>())
+    }
+
+    fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+        &self,
+        dr: &mut D,
+        witness: DriverValue<D, [Fp; 4]>,
+    ) -> Result<Bound<'dr, D, Self::OutputKind>>
+    where
+        Self: 'dr,
+    {
+        let seed = |i: usize| witness.as_ref().map(move |seeds| seeds[i]);
+        let value = |i: usize| Coeff::Arbitrary(*seed(i).snag());
+        let (a, b, c, _) = dr.gate(|| Ok((value(0), value(1), value(2))))?;
+        let (_, _, _, extra) = dr.gate(|| Ok((Coeff::Zero, Coeff::Zero, Coeff::Zero)))?;
+        let d = dr.assign_extra(extra, || Ok(value(3)))?;
+        let wires = [a, b, c, d];
+        FixedVec::try_from_fn(|i| Ok(Element::promote(wires[i].clone(), seed(i))))
+    }
+}
+
+/// `LEN` squarings, each followed by adding one of the values of stage
+/// `S`: a circuit over a stage that every page reads.
+struct Seeded<const LEN: usize, S = Seeds>(PhantomData<S>);
+
+impl<const LEN: usize, S> Seeded<LEN, S> {
     fn run(seeds: [Fp; 4]) -> Fp {
         (0..LEN).fold(seeds[0], |acc, step| acc.square() + seeds[step % 4])
     }
 }
 
-impl<const LEN: usize> Pageable<Fp, R> for Seeded<LEN> {
+impl<const LEN: usize, S> Pageable<Fp, R> for Seeded<LEN, S>
+where
+    Seeded<LEN, S>: MultiStageCircuit<Fp, R>,
+{
     type Carry = ConstLen<256>;
 }
 
-impl<const LEN: usize> MultiStageCircuit<Fp, R> for Seeded<LEN> {
-    type Last = Seeds;
+impl<const LEN: usize, S> MultiStageCircuit<Fp, R> for Seeded<LEN, S>
+where
+    S: for<'s> Stage<
+            Fp,
+            R,
+            Parent = (),
+            Witness<'s> = [Fp; 4],
+            OutputKind = Kind![Fp; FixedVec<Element<'_, _>, ConstLen<4>>],
+        > + Default
+        + Send
+        + Sync
+        + 'static,
+{
+    type Last = S;
     type Instance<'source> = Fp;
     type Witness<'source> = [Fp; 4];
     type Output = Kind![Fp; Element<'_, _>];
@@ -763,7 +818,7 @@ impl<const LEN: usize> MultiStageCircuit<Fp, R> for Seeded<LEN> {
     where
         Self: 'dr,
     {
-        let (seeds, builder) = builder.add_stage::<Seeds>()?;
+        let (seeds, builder) = builder.add_stage::<S>()?;
         let dr = builder.finish();
         let seeds = seeds.unenforced(dr, witness)?;
         let mut acc = seeds[0].clone();
@@ -777,16 +832,29 @@ impl<const LEN: usize> MultiStageCircuit<Fp, R> for Seeded<LEN> {
 
 #[test]
 fn a_staged_circuit_pages_after_its_stage() -> Result<()> {
-    let seeds = [3u64, 5, 7, 11].map(Fp::from);
-    let instance = Seeded::<90>::run(seeds);
-    let stages = Stages::of::<Fp, R, Seeded<90>>();
+    pages_after_its_stage::<Seeds>([3u64, 5, 7, 11].map(Fp::from))
+}
+
+/// The pages read every wire of a gate the stage emits, $b$ and $c$ too.
+#[test]
+fn a_page_reads_every_wire_of_a_stage_gate() -> Result<()> {
+    pages_after_its_stage::<Rowed>([3u64, 5, 15, 11].map(Fp::from))
+}
+
+fn pages_after_its_stage<S>(seeds: [Fp; 4]) -> Result<()>
+where
+    Seeded<90, S>: Pageable<Fp, R, Witness<'static> = [Fp; 4], Instance<'static> = Fp>,
+    S: for<'s> Stage<Fp, R, Witness<'s> = [Fp; 4]> + Default,
+{
+    let instance = Seeded::<90, S>::run(seeds);
+    let stages = Stages::of::<Fp, R, Seeded<90, S>>();
     assert_eq!(
         stages.own_start(),
         3,
         "the SYSTEM gate and the stage's two gates"
     );
     assert_eq!(stages.carry_gates(), 3..131, "its values after the stage");
-    let paged = Pages::cut_within(MultiStage::new(Seeded::<90>), 5, 155)?;
+    let paged = Pages::cut_within(MultiStage::new(Seeded::<90, S>(PhantomData)), 5, 155)?;
     let pages = paged.num_pages();
     // The stage's wires are every page's: none is carried, and every
     // page names them.
@@ -797,7 +865,7 @@ fn a_staged_circuit_pages_after_its_stage() -> Result<()> {
     let captured = paged.capture(seeds)?;
     let mut rng = rand::rng();
     let carry = paged.carry_rx(Blind::<Fp>::random(&mut rng), &captured.carry)?;
-    let stage = <Seeds as StageExt<Fp, R>>::rx(Blind::<Fp>::random(&mut rng), seeds)?;
+    let stage = <S as StageExt<Fp, R>>::rx(Blind::<Fp>::random(&mut rng), seeds)?;
     let mut loaded = carry.clone();
     loaded.add_assign(&stage);
 
@@ -1050,7 +1118,7 @@ fn a_circuit_without_gates_pages_too() -> Result<()> {
 #[test]
 fn the_masks_are_the_carry_stages() -> Result<()> {
     let stages = Stages::of::<Fp, R, Seeded<90>>();
-    let paged = Pages::cut_within(MultiStage::new(Seeded::<90>), 5, 155)?;
+    let paged = Pages::cut_within(MultiStage::new(Seeded::<90>(PhantomData)), 5, 155)?;
     let layout = paged.layout();
     // The carry stage follows the circuit's stage, and every page's own
     // gates follow it.

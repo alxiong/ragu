@@ -145,6 +145,11 @@
 //! `enforce_zero` is still a no-op, so any constraints the body emits
 //! are still discarded.
 //!
+//! A stage that commits its own gates ([`Stage::gates`]) is laid out by
+//! them instead: the builder walks its witness for the gate and column
+//! each output wire sits at, and [`StageExt::rx`] records the gates the
+//! witness emits. Its linear constraints are discarded too.
+//!
 //! For the book-length version of this story, see the
 //! [staging implementation chapter].
 //!
@@ -161,7 +166,7 @@ use ragu_core::{
     Coeff, Result,
     drivers::{Driver, DriverValue, emulator::Emulator},
     gadgets::{Bound, GadgetKind},
-    maybe::{Always, MaybeKind},
+    maybe::{Always, Empty, MaybeKind},
 };
 use ragu_primitives::{
     allocator::{Allocator, Standard},
@@ -198,6 +203,23 @@ pub trait Stage<F: Field, R: Rank> {
 
     /// Returns the number of values that are allocated in this stage.
     fn values() -> usize;
+
+    /// Returns the number of gates [`witness`](Self::witness) emits, for a
+    /// stage that commits the gates its witness emits rather than packing
+    /// its output.
+    ///
+    /// By default (`None`) the gates the witness emits are not committed:
+    /// the output's wires are packed two to a gate, at the $a$ and $d$
+    /// wires, in traversal order. A stage that returns `Some(n)` commits the
+    /// `n` gates its witness emits, all four wires of each, in the order it
+    /// emits them, and [`count_gates`] counts them. A gate's $d$ is zero
+    /// unless its extra token is assigned. The witness must emit the same
+    /// gates whatever its witness, each must satisfy $a \cdot b = c$ and
+    /// $c \cdot d = 0$, and every wire of the output must be a wire of one of
+    /// them.
+    fn gates() -> Option<usize> {
+        None
+    }
 
     /// Produce the stage's [`OutputKind`](Self::OutputKind) gadget and the
     /// wire values it commits to.
@@ -405,7 +427,7 @@ impl<F: Field, R: Rank, S: MultiStageCircuit<F, R>> Circuit<F> for MultiStage<F,
 pub trait StageExt<F: Field, R: Rank>: Stage<F, R> {
     /// Returns the number of gates used for allocations.
     fn num_gates() -> usize {
-        Self::values().div_ceil(2)
+        Self::gates().unwrap_or(Self::values().div_ceil(2))
     }
 
     /// Compute the (partial) $r(X)$ polynomial for this stage.
@@ -433,13 +455,36 @@ pub trait StageExt<F: Field, R: Rank>: Stage<F, R> {
         blind: impl Into<Blind<F>>,
         witness: Self::Witness<'_>,
     ) -> Result<sparse::Polynomial<F, R>> {
-        let values = {
-            let mut dr = Emulator::extractor();
-            let out = self.witness(&mut dr, Always::maybe_just(|| witness))?;
-            dr.wires(&out)?
+        let Some(gates) = Self::gates() else {
+            let values = {
+                let mut dr = Emulator::extractor();
+                let out = self.witness(&mut dr, Always::maybe_just(|| witness))?;
+                dr.wires(&out)?
+            };
+
+            return stage_rx(blind, Self::skip_gates(), Self::values(), &values);
         };
 
-        stage_rx(blind, Self::skip_gates(), Self::values(), &values)
+        // The stage's gates are the ones its witness emits, after the
+        // SYSTEM gate, with alpha at its a wire, and the gates before the
+        // stage, which hold nothing.
+        let blind = blind.into();
+        let skip_gates = Self::skip_gates();
+        check_stage_bounds::<R>(skip_gates, gates)?;
+        let mut dr = RxDriver::<F, R>::with_capacity(skip_gates + gates);
+        let mut allocator = Standard::default();
+        allocator.alloc(&mut dr, || Ok(Coeff::Arbitrary(blind.alpha)))?;
+        for _ in 1..2 * skip_gates {
+            allocator.alloc(&mut dr, || Ok(Coeff::Zero))?;
+        }
+        self.witness(&mut dr, Always::maybe_just(|| witness))?;
+        if dr.gates() != skip_gates + gates {
+            return Err(ragu_core::Error::InvalidWitness(
+                "a stage's witness emits other gates than it counts".into(),
+            ));
+        }
+
+        Ok(dr.build(blind.gate))
     }
 
     /// Compute the (partial) $r(X)$ polynomial for this stage, using a
@@ -500,6 +545,21 @@ pub trait StageExt<F: Field, R: Rank>: Stage<F, R> {
 }
 
 impl<F: Field, R: Rank, S: Stage<F, R>> StageExt<F, R> for S {}
+
+/// The gates stage `S`'s witness emits, run without a witness: what a
+/// stage that commits its own gates returns from [`Stage::gates`].
+///
+/// # Panics
+///
+/// Panics if the witness fails without a witness.
+pub fn count_gates<F: Field, R: Rank, S: Stage<F, R> + Default>() -> usize {
+    let mut dr = crate::paging::Shadow::<F, Empty>::new();
+    S::default()
+        .witness(&mut dr, Empty)
+        .expect("a stage's witness runs without a witness");
+    // The driver counts the SYSTEM gate, which the stage does not emit.
+    dr.gates - 1
+}
 
 /// The number of gates a stage of `values` values occupies: two values per
 /// gate, in the `(a, 0, 0, d)` layout.

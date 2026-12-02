@@ -212,6 +212,7 @@ mod record;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::page::Shadow;
 #[cfg(any(test, feature = "test-utils"))]
 pub use self::pager::reads;
 pub use self::{
@@ -221,7 +222,7 @@ pub use self::{
 
 /// The flag of a planning wire that names a linear combination rather than
 /// the wire of a gate.
-const DERIVED: u32 = 1 << 31;
+pub(crate) const DERIVED: u32 = 1 << 31;
 
 /// The planning `ONE` wire: the $d$ wire of the SYSTEM gate.
 const ONE: u32 = 3;

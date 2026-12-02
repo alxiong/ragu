@@ -64,9 +64,13 @@ use ragu_primitives::{
     allocator::{Allocator, Standard},
     consistent::Consistent,
 };
+use udon::field::Field;
 
 use super::{Stage, StageExt};
-use crate::polynomials::Rank;
+use crate::{
+    paging::{DERIVED, Shadow},
+    polynomials::Rank,
+};
 
 /// Builder object for executing a multi-stage circuit witness.
 pub struct StageBuilder<
@@ -96,8 +100,8 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Target: Stage<D::F, R>>
 
     /// Reserves the gates of the circuit's whole chain, its last stage and
     /// every stage before it, as [`skip_stage`](Self::skip_stage) does for
-    /// each in turn, and returns the wires of those gates: the $a$ wire
-    /// then the $d$ wire of each, from the first gate after the SYSTEM
+    /// each in turn, and returns the wires of those gates: the $a$, $b$,
+    /// $c$ and $d$ wires of each, from the first gate after the SYSTEM
     /// gate.
     ///
     /// This is for a [page](crate::paging), which reads the stages of its
@@ -111,14 +115,20 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Target: Stage<D::F, R>>
     /// Propagates any error from allocating the gates.
     pub(crate) fn reserve_chain(
         self,
-    ) -> Result<(Vec<D::Wire>, StageBuilder<'a, 'dr, D, R, Target, Target>)> {
-        // Every stage takes whole gates, two wires each, so one allocator
-        // over the chain's gates allocates what one per stage does.
+    ) -> Result<(
+        Vec<[D::Wire; 4]>,
+        StageBuilder<'a, 'dr, D, R, Target, Target>,
+    )> {
+        // Every stage takes whole gates, each a gate and its extra wire, so
+        // reserving the chain's gates reserves what each stage does.
         let gates = Target::skip_gates() + Target::num_gates() - 1;
-        let allocator = &mut Standard::new();
-        let mut wires = Vec::with_capacity(2 * gates);
-        for _ in 0..2 * gates {
-            wires.push(allocator.alloc(self.driver, || Ok(Coeff::Zero))?);
+        let mut wires = Vec::with_capacity(gates);
+        for _ in 0..gates {
+            let (a, b, c, extra) = self
+                .driver
+                .gate(|| Ok((Coeff::Zero, Coeff::Zero, Coeff::Zero)))?;
+            let d = self.driver.assign_extra(extra, || Ok(Coeff::Zero))?;
+            wires.push([a, b, c, d]);
         }
         Ok((
             wires,
@@ -136,6 +146,19 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Target: Stage<D::F, R>>
 struct StageWireInjector<'a, 'dr, D: Driver<'dr>> {
     stage_wires: core::slice::Iter<'a, D::Wire>,
     _marker: PhantomData<&'dr ()>,
+}
+
+/// Collects the wires of a gadget walked on [`Shadow`], in traversal order.
+struct ShadowWires<F>(Vec<u32>, PhantomData<F>);
+
+impl<F: Field> WireMap<F> for ShadowWires<F> {
+    type Src = Shadow<F, Empty>;
+    type Dst = Shadow<F, Empty>;
+
+    fn convert_wire(&mut self, wire: &u32) -> Result<u32> {
+        self.0.push(*wire);
+        Ok(*wire)
+    }
 }
 
 impl<'dr, D: Driver<'dr>> WireMap<D::F> for StageWireInjector<'_, 'dr, D> {
@@ -251,7 +274,9 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Current: Stage<D::F, R>, Target: Stage<D:
     /// # Errors
     ///
     /// Returns a capacity error if the stage output uses more wires than its
-    /// configured value count.
+    /// configured value count, or, for a stage that commits its own gates, a
+    /// witness error if the witness emits other gates than it counts or
+    /// outputs a wire that none of them holds.
     pub fn configure_stage<Next: Stage<D::F, R, Parent = Current> + 'dr>(
         self,
         stage: Next,
@@ -259,6 +284,61 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Current: Stage<D::F, R>, Target: Stage<D:
         StageGuard<'dr, D, R, Next>,
         StageBuilder<'a, 'dr, D, R, Next, Target>,
     )> {
+        if let Some(gates) = Next::gates() {
+            // Walk the witness, without one, for the gates it emits and the
+            // gate and column each output wire sits at, then hand each
+            // output wire the reserved wire at its place.
+            let mut shadow = Shadow::<D::F, Empty>::new();
+            let output = stage.witness(&mut shadow, Empty)?;
+            let mut placed = ShadowWires(Vec::new(), PhantomData);
+            output.map(&mut placed)?;
+            if shadow.gates - 1 != gates {
+                return Err(ragu_core::Error::InvalidWitness(
+                    "a stage's witness emits other gates than it counts".into(),
+                ));
+            }
+
+            let mut reserved = Vec::with_capacity(gates);
+            for _ in 0..gates {
+                let (a, b, c, extra) = self
+                    .driver
+                    .gate(|| Ok((Coeff::Zero, Coeff::Zero, Coeff::Zero)))?;
+                let d = self.driver.assign_extra(extra, || Ok(Coeff::Zero))?;
+                reserved.push([a, b, c, d]);
+            }
+            // The walk's gate 0 is the SYSTEM gate, which the stage does not
+            // hold, and a wire flagged `DERIVED` is a linear combination.
+            let stage_wires = placed
+                .0
+                .into_iter()
+                .map(|wire| {
+                    let gate = (wire & DERIVED == 0)
+                        .then_some((wire / 4) as usize)
+                        .and_then(|gate| gate.checked_sub(1))
+                        .and_then(|gate| reserved.get(gate));
+                    gate.map(|gate| gate[(wire % 4) as usize].clone())
+                        .ok_or_else(|| {
+                            ragu_core::Error::InvalidWitness(
+                                "a stage outputs a wire that none of its gates holds".into(),
+                            )
+                        })
+                })
+                .collect::<Result<_>>()?;
+
+            return Ok((
+                StageGuard {
+                    stage,
+                    stage_wires,
+                    _marker: PhantomData,
+                },
+                StageBuilder {
+                    driver: self.driver,
+                    on_finish: self.on_finish,
+                    _marker: PhantomData,
+                },
+            ));
+        }
+
         // Invoke wireless emulator with dummy witness to get gadget structure.
         // The emulator never actually reads witness input.
         let mut emulator = Emulator::counter();
@@ -340,8 +420,10 @@ impl<'a, 'dr, D: Driver<'dr>, R: Rank, Finished: Stage<D::F, R>>
 
 #[cfg(test)]
 mod tests {
+    use alloc::{vec, vec::Vec};
+
     use ragu_core::{
-        Result,
+        Coeff, Result,
         drivers::{Driver, DriverValue},
         gadgets::{Bound, Kind},
         maybe::Maybe,
@@ -352,12 +434,14 @@ mod tests {
         allocator::Standard,
         vec::{ConstLen, FixedVec},
     };
+    use rand::Rng;
+    use udon::field::Field;
 
     use super::StageBuilder;
     use crate::{
-        WithAux, floor_planner, into_wiring_object,
-        polynomials::TestRank,
-        staging::{MultiStage, MultiStageCircuit, Stage},
+        Blind, CircuitExt, WithAux, floor_planner, into_wiring_object,
+        polynomials::{Rank, TestRank, sparse},
+        staging::{MultiStage, MultiStageCircuit, Stage, StageExt, count_gates},
     };
 
     type R = TestRank;
@@ -455,8 +539,8 @@ mod tests {
                 // gate 4.
                 (
                     dr,
-                    Element::promote(wires[1].clone(), first.map(|values| values[1])),
-                    Element::promote(wires[6].clone(), second.map(|values| values[2])),
+                    Element::promote(wires[0][3].clone(), first.map(|values| values[1])),
+                    Element::promote(wires[3][0].clone(), second.map(|values| values[2])),
                 )
             } else {
                 let (first_stage, builder) = builder.add_stage::<First>()?;
@@ -469,6 +553,299 @@ mod tests {
             let product = left.mul(dr, &right)?;
             Ok(WithAux::new(product, D::unit()))
         }
+    }
+
+    /// Commits the two gates its witness emits, after [`First`]:
+    /// $(w_0, 0, 0, w_3)$, whose $d$ is assigned after the second gate,
+    /// and $(w_1, w_2, w_1 w_2, 0)$. Its output names them out of order,
+    /// and one wire twice.
+    #[derive(Default)]
+    struct Emitted;
+
+    /// The values [`Emitted`] outputs from its witness, in its order.
+    fn emitted([w0, w1, w2, w3]: [Fp; 4]) -> [Fp; 5] {
+        [w1 * w2, w3, w0, w2, w0]
+    }
+
+    impl Stage<Fp, R> for Emitted {
+        type Parent = First;
+        type Witness<'source> = [Fp; 4];
+        type OutputKind = Kind![Fp; FixedVec<Element<'_, _>, ConstLen<5>>];
+
+        fn values() -> usize {
+            5
+        }
+
+        fn gates() -> Option<usize> {
+            Some(count_gates::<Fp, R, Self>())
+        }
+
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            witness: DriverValue<D, [Fp; 4]>,
+        ) -> Result<Bound<'dr, D, Self::OutputKind>>
+        where
+            Self: 'dr,
+        {
+            let [w0, w1, w2, w3] = core::array::from_fn(|i| witness.as_ref().map(|w| w[i]));
+            let product = D::just(|| *w1.snag() * *w2.snag());
+            let value = |w: &DriverValue<D, Fp>| Coeff::Arbitrary(*w.snag());
+            let (a0, _, _, extra) = dr.gate(|| Ok((value(&w0), Coeff::Zero, Coeff::Zero)))?;
+            let (_, b1, c1, _) = dr.gate(|| Ok((value(&w1), value(&w2), value(&product))))?;
+            let d0 = dr.assign_extra(extra, || Ok(value(&w3)))?;
+            FixedVec::try_from(vec![
+                Element::promote(c1, product),
+                Element::promote(d0, w3),
+                Element::promote(a0.clone(), w0.clone()),
+                Element::promote(b1, w2),
+                Element::promote(a0, w0),
+            ])
+        }
+    }
+
+    /// Skips [`First`], loads [`Emitted`] and outputs the product of its
+    /// outputs: a circuit whose gates read each output at its place.
+    struct Reads;
+
+    impl MultiStageCircuit<Fp, R> for Reads {
+        type Last = Emitted;
+        type Instance<'source> = Fp;
+        type Witness<'source> = [Fp; 4];
+        type Output = Kind![Fp; Element<'_, _>];
+        type Aux<'source> = ();
+
+        fn instance<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            instance: DriverValue<D, Fp>,
+        ) -> Result<Bound<'dr, D, Self::Output>> {
+            Element::alloc(dr, &mut Standard::new(), instance)
+        }
+
+        fn witness<'a, 'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            builder: StageBuilder<'a, 'dr, D, R, (), Self::Last>,
+            witness: DriverValue<D, [Fp; 4]>,
+        ) -> Result<WithAux<Bound<'dr, D, Self::Output>, DriverValue<D, ()>>>
+        where
+            Self: 'dr,
+        {
+            let builder = builder.skip_stage::<First>()?;
+            let (emitted, builder) = builder.add_stage::<Emitted>()?;
+            let dr = builder.finish();
+            let outputs = emitted.unenforced(dr, witness)?;
+            let mut product = outputs[0].clone();
+            for output in outputs.iter().skip(1) {
+                product = product.mul(dr, output)?;
+            }
+            Ok(WithAux::new(product, D::unit()))
+        }
+    }
+
+    /// Whether the circuit's claim holds on its own polynomial `own` plus
+    /// `loaded`, the polynomials of the stages it loads.
+    fn claim_holds(
+        own: &sparse::Polynomial<Fp, R>,
+        loaded: &sparse::Polynomial<Fp, R>,
+        instance: Fp,
+    ) -> Result<bool> {
+        let mut rng = rand::rng();
+        let y = Fp::random(|bytes| rng.fill_bytes(bytes));
+        let z = Fp::random(|bytes| rng.fill_bytes(bytes));
+        let circuit = MultiStage::new(Reads);
+        let expected = circuit.ky(instance, y)?;
+        let object = into_wiring_object::<_, _, R>(circuit)?;
+        let plan = floor_planner::floor_plan(object.segment_records());
+        let mut a = own.clone();
+        a.add_assign(loaded);
+        let mut b = a.clone();
+        b.dilate(z);
+        b.add_assign(&object.sy(y, &plan));
+        b.add_assign(&R::tz(z));
+        Ok(expected == a.revdot(&b))
+    }
+
+    #[test]
+    fn a_stage_commits_the_gates_its_witness_emits() -> Result<()> {
+        let n = R::n();
+        let witness = [3u64, 5, 7, 11].map(Fp::from);
+        let [w0, w1, w2, w3] = witness;
+        let instance = emitted(witness).into_iter().product();
+
+        // Two gates after the SYSTEM gate and First's two.
+        assert_eq!(<Emitted as StageExt<Fp, R>>::num_gates(), 2);
+        assert_eq!(<Emitted as Stage<Fp, R>>::skip_gates(), 3);
+        let (a0, d0) = (2 * n - 1 - 3, 4 * n - 1 - 3);
+        let (a1, b1, c1) = (2 * n - 1 - 4, 2 * n + 4, 4);
+
+        // The stage's polynomial holds the gates, and nothing else.
+        let stage = <Emitted as StageExt<Fp, R>>::rx(Fp::ZERO, witness)?;
+        let mut expected = vec![Fp::ZERO; 4 * n];
+        for (degree, value) in [(a0, w0), (d0, w3), (a1, w1), (b1, w2), (c1, w1 * w2)] {
+            expected[degree] = value;
+        }
+        let stage_coeffs: Vec<Fp> = stage.iter_coeffs().collect();
+        assert_eq!(stage_coeffs, expected);
+
+        // The circuit's own polynomial is zero at the stage's gates and
+        // holds its first gate right after them: the first product.
+        let circuit = MultiStage::new(Reads);
+        let trace = circuit.trace(witness)?.into_output();
+        let object = into_wiring_object::<_, _, R>(MultiStage::new(Reads))?;
+        let plan = floor_planner::floor_plan(object.segment_records());
+        let own = trace.assemble::<R>(&plan, Fp::ZERO)?;
+        let own_coeffs: Vec<Fp> = own.iter_coeffs().collect();
+        for degree in [a0, d0, a1, b1, c1] {
+            assert_eq!(own_coeffs[degree], Fp::ZERO);
+        }
+        assert_eq!(own_coeffs[2 * n - 1 - 5], w1 * w2);
+        assert_eq!(own_coeffs[2 * n + 5], w3);
+
+        // The circuit reads each output where the stage holds it.
+        let mut rng = rand::rng();
+        let own = trace.assemble::<R>(&plan, Blind::random(&mut rng))?;
+        let stage = <Emitted as StageExt<Fp, R>>::rx(Blind::random(&mut rng), witness)?;
+        assert!(claim_holds(&own, &stage, instance)?);
+        assert!(!claim_holds(&own, &stage, instance + Fp::ONE)?);
+
+        // Its a and d wires have the reservation indices a stage that packs
+        // its values gives them; its b and c wires have none.
+        let index = |pick: usize| {
+            crate::staging::stage_wire_indices::<Fp, R, Emitted>(|out| {
+                crate::staging::wires_of(&out[pick])
+            })
+        };
+        assert_eq!(index(2)?, [4]);
+        assert_eq!(index(1)?, [5]);
+        assert!(index(0).is_err());
+        assert!(index(3).is_err());
+
+        // And holds the stage's gates to their equations: a * b = c, and
+        // c * d = 0.
+        let unit = |degree: usize| {
+            let mut coeffs = vec![Fp::ZERO; degree + 1];
+            coeffs[degree] = Fp::ONE;
+            sparse::Polynomial::<Fp, R>::from_coeffs(coeffs)
+        };
+        for degree in [c1, 4 * n - 1 - 4] {
+            let mut tampered = stage.clone();
+            tampered.add_assign(&unit(degree));
+            assert!(!claim_holds(&own, &tampered, instance)?, "{degree}");
+        }
+        Ok(())
+    }
+
+    /// [`Emitted`]'s witness with a count it does not emit.
+    #[derive(Default)]
+    struct Miscounted;
+
+    impl Stage<Fp, R> for Miscounted {
+        type Parent = ();
+        type Witness<'source> = [Fp; 4];
+        type OutputKind = Kind![Fp; FixedVec<Element<'_, _>, ConstLen<5>>];
+
+        fn values() -> usize {
+            5
+        }
+
+        fn gates() -> Option<usize> {
+            Some(3)
+        }
+
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            witness: DriverValue<D, [Fp; 4]>,
+        ) -> Result<Bound<'dr, D, Self::OutputKind>>
+        where
+            Self: 'dr,
+        {
+            Emitted.witness(dr, witness)
+        }
+    }
+
+    /// Outputs a wire that none of the gates it emits holds.
+    #[derive(Default)]
+    struct Unplaced;
+
+    impl Stage<Fp, R> for Unplaced {
+        type Parent = ();
+        type Witness<'source> = Fp;
+        type OutputKind = Kind![Fp; Element<'_, _>];
+
+        fn values() -> usize {
+            1
+        }
+
+        fn gates() -> Option<usize> {
+            Some(count_gates::<Fp, R, Self>())
+        }
+
+        fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            dr: &mut D,
+            witness: DriverValue<D, Fp>,
+        ) -> Result<Bound<'dr, D, Self::OutputKind>>
+        where
+            Self: 'dr,
+        {
+            let element = Element::alloc(dr, &mut (), witness)?;
+            Ok(element.add(dr, &Element::one()))
+        }
+    }
+
+    /// Loads stage `S` alone, on the wiring driver.
+    struct Loads<S>(core::marker::PhantomData<S>);
+
+    impl<S> MultiStageCircuit<Fp, R> for Loads<S>
+    where
+        S: Stage<Fp, R, Parent = ()> + Default + Send + Sync + 'static,
+    {
+        type Last = S;
+        type Instance<'source> = ();
+        type Witness<'source> = ();
+        type Output = ();
+        type Aux<'source> = ();
+
+        fn instance<'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            _: &mut D,
+            _: DriverValue<D, ()>,
+        ) -> Result<Bound<'dr, D, ()>> {
+            Ok(())
+        }
+
+        fn witness<'a, 'dr, 'source: 'dr, D: Driver<'dr, F = Fp>>(
+            &self,
+            builder: StageBuilder<'a, 'dr, D, R, (), S>,
+            _: DriverValue<D, ()>,
+        ) -> Result<WithAux<Bound<'dr, D, ()>, DriverValue<D, ()>>>
+        where
+            Self: 'dr,
+        {
+            let builder = builder.skip_stage::<S>()?;
+            builder.finish();
+            Ok(WithAux::new((), D::unit()))
+        }
+    }
+
+    #[test]
+    fn a_stage_that_emits_its_gates_is_held_to_them() {
+        fn loads<S>() -> bool
+        where
+            Loads<S>: MultiStageCircuit<Fp, R>,
+        {
+            into_wiring_object::<_, _, R>(MultiStage::new(Loads::<S>(core::marker::PhantomData)))
+                .is_ok()
+        }
+
+        // A count other than the gates the witness emits.
+        assert!(<Miscounted as StageExt<Fp, R>>::rx(Fp::ZERO, [Fp::ONE; 4]).is_err());
+        assert!(!loads::<Miscounted>());
+
+        // An output wire that no gate holds.
+        assert!(!loads::<Unplaced>());
     }
 
     #[test]

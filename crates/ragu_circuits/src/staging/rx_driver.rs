@@ -26,6 +26,11 @@ impl<F: Field, R: Rank> RxDriver<F, R> {
         Self { view }
     }
 
+    /// The gates written so far.
+    pub(crate) fn gates(&self) -> usize {
+        self.view.a.len()
+    }
+
     /// Builds the polynomial, with `blind_gate` at the `a` and `d` wires of
     /// the blind gate.
     pub(crate) fn build(mut self, blind_gate: [F; 2]) -> sparse::Polynomial<F, R> {

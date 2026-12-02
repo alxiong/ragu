@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `Stage::gates`, for a stage that commits the gates its witness emits
+  instead of packing its output two values to a gate. `staging::count_gates`
+  counts them. Such a stage can use all four wires of a gate, and mix full
+  gates with `(a, d)` gates in one witness. A paged circuit reads every wire
+  of a stage's gates.
 - Added `Rank` support for `R<14>` and `R<15>`, and the `AggregatorRank`
   alias, which is `R<14>` as `WalletRank` now is: circuits that exceed that
   rank's capacity are cut into pages (`paging`) rather than proven at a
