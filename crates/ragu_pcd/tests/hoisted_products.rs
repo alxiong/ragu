@@ -5,20 +5,16 @@
 //! Here only the owning circuit runs, with the reserved product wires changed
 //! and all other stage values and instance values held fixed.
 
-use ragu_circuits::{
-    Circuit,
-    polynomials::WalletRank,
-    staging::{stage_wire_indices, wires_of},
-};
+use ragu_circuits::{Circuit, polynomials::WalletRank, staging::Stage};
 use ragu_core::{Result, pasta::Fp};
-use ragu_primitives::{ENDOSCALAR_BITS, ENDOSCALAR_DIGITS, ENDOSCALAR_PRODUCTS};
+use ragu_primitives::ENDOSCALAR_DIGITS;
 use ragu_testing::patcher::{capture_with_stage_rows, constraints_hold, playback, repair};
 use rand::{SeedableRng, rngs::StdRng};
 use udon::field::Field;
 
 use crate::{
     fuzzing::patcher::{
-        CircuitSpec, InternalCircuitVisitor, capture_internal_circuits,
+        CircuitSpec, InternalCircuitVisitor, StageValues, capture_internal_circuits,
         capture_internal_circuits_bootstrap,
     },
     internal::{endoscalar::EndoscalarStage, native::stages::points::WalkStage},
@@ -32,33 +28,43 @@ struct ProductOwners {
     nested: usize,
 }
 
-/// A wrong `p` with `q = p * s` isolates the first product equation. A wrong
-/// `q` with honest `p` isolates the second. Both mutations remain Boolean, so
-/// a Booleanity check alone cannot make either negative control pass.
+/// Where a packed endoscalar ([`PackedEndoscalar`]) whose first gate is gate
+/// `first` holds digit `digit`'s wires, among a capture's stage wires, four
+/// per gate from the gate after the SYSTEM gate: the digit's gate
+/// $(p, s, q, 1 - e_1)$, and its $e_2$ among the bits that follow the digit
+/// gates two to a gate.
+///
+/// [`PackedEndoscalar`]: ragu_primitives::PackedEndoscalar
+fn packed_digit(first: usize, digit: usize) -> [usize; 5] {
+    let row = |gate: usize| 4 * (gate - 1);
+    let gate = row(first + digit);
+    let e2 = row(first + ENDOSCALAR_DIGITS + digit / 2) + 3 * (digit % 2);
+    [gate, gate + 1, gate + 2, gate + 3, e2]
+}
+
+/// A wrong `p` with `q = p * s` keeps the digit gate's `p * s = q`, and
+/// only the owner's check of `p = e1 * e2` (or, where `e1` is zero, the
+/// gate's `q * (1 - e1) = 0`) rejects it. A wrong `q` with honest `p` breaks
+/// the digit gate's `p * s = q`. Both mutations remain Boolean, so a
+/// Booleanity check alone cannot make either negative control pass.
 fn check_products<'w, F: Field, Cir: Circuit<F>>(
     name: &str,
     circuit: &Cir,
     stage_values: &[[F; 4]],
-    endoscalar: &[usize],
+    first: usize,
     make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
 ) -> Result<()> {
-    assert_eq!(endoscalar.len(), ENDOSCALAR_BITS + ENDOSCALAR_PRODUCTS);
     let honest = capture_with_stage_rows(circuit, make_witness()?, stage_values)?;
     let rec = &honest.recorder;
     assert!(playback(circuit, make_witness()?, rec.values.clone())?);
     let mut fixed = honest.stage_wires.clone();
     fixed.extend(&honest.instance);
 
-    // A reservation index names the a or d wire of a reserved gate; the
-    // capture lists four wires per gate.
-    let place = |index: usize| 4 * (index / 2) + 3 * (index % 2);
     let values = stage_values.as_flattened();
     for digit in 0..ENDOSCALAR_DIGITS {
-        let s = values[place(endoscalar[2 + 3 * digit])];
-        let e1 = values[place(endoscalar[3 + 3 * digit])];
-        let e2 = values[place(endoscalar[4 + 3 * digit])];
-        let p = honest.stage_wires[place(endoscalar[ENDOSCALAR_BITS + 2 * digit])];
-        let q = honest.stage_wires[place(endoscalar[ENDOSCALAR_BITS + 2 * digit + 1])];
+        let [p, s, q, not_e1, e2] = packed_digit(first, digit);
+        let (s, e1, e2) = (values[s], F::ONE - values[not_e1], values[e2]);
+        let (p, q) = (honest.stage_wires[p], honest.stage_wires[q]);
         for bit in [s, e1, e2] {
             assert!(bit == F::ZERO || bit == F::ONE);
         }
@@ -99,16 +105,13 @@ impl<C: ProfiledCycle> InternalCircuitVisitor<C> for ProductOwners {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::CircuitField; 4]],
+        stage_values: &StageValues<C::CircuitField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == "bind_endoscalar" {
-            let indices = stage_wire_indices::<
-                C::CircuitField,
-                WalletRank,
-                WalkStage<C::NestedCurve, C::Profile>,
-            >(|walk| wires_of(&walk.endoscalar))?;
-            check_products(&spec.name, circuit, stage_values, &indices, make_witness)?;
+            let first =
+                <WalkStage<C::NestedCurve, C::Profile> as Stage<_, WalletRank>>::skip_gates();
+            check_products(&spec.name, circuit, &stage_values.rows, first, make_witness)?;
             self.native += 1;
         }
         Ok(())
@@ -118,15 +121,12 @@ impl<C: ProfiledCycle> InternalCircuitVisitor<C> for ProductOwners {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::ScalarField; 4]],
+        stage_values: &StageValues<C::ScalarField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == "nested_collapse" {
-            let indices =
-                stage_wire_indices::<C::ScalarField, WalletRank, EndoscalarStage>(|endo| {
-                    wires_of(&endo)
-                })?;
-            check_products(&spec.name, circuit, stage_values, &indices, make_witness)?;
+            let first = <EndoscalarStage as Stage<C::ScalarField, WalletRank>>::skip_gates();
+            check_products(&spec.name, circuit, &stage_values.rows, first, make_witness)?;
             self.nested += 1;
         }
         Ok(())

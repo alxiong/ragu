@@ -38,6 +38,16 @@ pub struct Boolean<'dr, D: Driver<'dr>> {
 }
 
 impl<'dr, D: Driver<'dr>> Boolean<'dr, D> {
+    /// A boolean on `wire`, without constraining the wire.
+    ///
+    /// # Preconditions
+    ///
+    /// The caller must enforce that the wire is zero or one before using the
+    /// result as an ordinary [`Boolean`].
+    pub(crate) fn new_unchecked(wire: D::Wire, value: DriverValue<D, bool>) -> Self {
+        Boolean { wire, value }
+    }
+
     /// Allocates a boolean with the provided witness input value.
     ///
     /// This costs one gate and two constraints.

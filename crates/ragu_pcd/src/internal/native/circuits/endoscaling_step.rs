@@ -123,7 +123,7 @@ impl<C: ProfiledCycle, R: Rank> MultiStageCircuit<C::CircuitField, R> for Circui
         let ab = ab.unenforced(dr, inputs.as_ref().map(|i| &i.ab))?;
         let f = f.unenforced(dr, inputs.as_ref().map(|i| &i.f))?;
         let walked = walk.unenforced(dr, witness.as_ref().map(|w| w.walk))?;
-        let endoscalar = &walked.endoscalar;
+        let endoscalar = &walked.endoscalar.unpack(dr)?;
         let interstitials = &walked.interstitials;
         let walk = WalkInputs {
             binding: &binding,

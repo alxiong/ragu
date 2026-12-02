@@ -551,7 +551,7 @@ mod capture {
 
     use super::*;
     use crate::fuzzing::patcher::{
-        CircuitSpec, InternalCircuitVisitor, capture_internal_circuits,
+        CircuitSpec, InternalCircuitVisitor, StageValues, capture_internal_circuits,
         capture_internal_circuits_bootstrap,
     };
     struct Visitor([usize; 2]);
@@ -560,11 +560,12 @@ mod capture {
             &mut self,
             spec: &CircuitSpec,
             circuit: &Cir,
-            stage_values: &[[Cy::CircuitField; 4]],
+            stage_values: &StageValues<Cy::CircuitField>,
             make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
         ) -> Result<()> {
             if spec.name == "compute_v" {
-                let capture = capture_with_stage_rows(circuit, make_witness()?, stage_values)?;
+                let capture =
+                    capture_with_stage_rows(circuit, make_witness()?, &stage_values.rows)?;
                 assert!(constraints_hold(
                     &capture.recorder.events,
                     &capture.recorder.values
@@ -578,11 +579,12 @@ mod capture {
             &mut self,
             spec: &CircuitSpec,
             circuit: &Cir,
-            stage_values: &[[Cy::ScalarField; 4]],
+            stage_values: &StageValues<Cy::ScalarField>,
             make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
         ) -> Result<()> {
             if spec.name == "nested_compute_v" {
-                let capture = capture_with_stage_rows(circuit, make_witness()?, stage_values)?;
+                let capture =
+                    capture_with_stage_rows(circuit, make_witness()?, &stage_values.rows)?;
                 assert!(constraints_hold(
                     &capture.recorder.events,
                     &capture.recorder.values

@@ -84,7 +84,7 @@ use ragu_core::{
     maybe::{Always, Maybe, MaybeKind},
 };
 use ragu_primitives::{
-    GadgetExt, Point, Uendo, extract_endoscalar,
+    ENDOSCALAR_DIGITS, GadgetExt, Point, Uendo, extract_endoscalar,
     vec::{CollectFixed, Len},
 };
 use rand::CryptoRng;
@@ -117,6 +117,9 @@ pub enum OutputRef {
     /// stage chain ([`stage_wire_indices`]): the $a$ wire of the chain's
     /// `n / 2`-th gate for an even `n`, its $d$ wire for an odd one.
     Stage(usize),
+    /// The `n`-th reserved stage wire, four per gate across the whole stage
+    /// chain: what names a $b$ or $c$ wire, which has no reservation index.
+    StageWire(usize),
 }
 
 /// What a patcher harness must know about an internal circuit beyond its
@@ -135,8 +138,8 @@ pub struct CircuitSpec {
 /// A [`CircuitSpec`] resolved against one capture's wires.
 #[derive(Clone, Debug)]
 pub struct Resolution {
-    /// Every instance and stage wire that is not an output — what the oracle
-    /// pins.
+    /// Every instance wire and held stage wire that is not an output — what
+    /// the oracle pins.
     pub inputs: Vec<usize>,
     /// The declared outputs — what the oracle watches.
     pub outputs: Vec<usize>,
@@ -154,13 +157,36 @@ impl CircuitSpec {
     /// deriving it, so its binding is another circuit's responsibility.
     ///
     /// `stage_wires` are a capture's stage wires, four per reserved gate
-    /// (`capture_with_stage_rows` in `ragu_testing::patcher`).
+    /// (`capture_with_stage_rows` in `ragu_testing::patcher`), and `held`
+    /// the positions among them of the wires the stages hold values at
+    /// ([`StageValues::held`]): the stage wires the oracle pins. The other
+    /// reserved wires stay free.
     ///
     /// # Errors
     ///
     /// Returns [`InvalidWitness`](ragu_core::Error::InvalidWitness) if a
-    /// declared position lies beyond the capture's instance or stage wires.
-    pub fn resolve(&self, instance: &[usize], stage_wires: &[usize]) -> Result<Resolution> {
+    /// declared or held position lies beyond the capture's instance or stage
+    /// wires.
+    pub fn resolve(
+        &self,
+        instance: &[usize],
+        stage_wires: &[usize],
+        held: &[usize],
+    ) -> Result<Resolution> {
+        let held = held
+            .iter()
+            .map(|&position| {
+                stage_wires.get(position).copied().ok_or_else(|| {
+                    ragu_core::Error::InvalidWitness(
+                        format!(
+                            "{}: held stage wire {position} is beyond the capture",
+                            self.name
+                        )
+                        .into(),
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
         let n = instance
             .iter()
             .chain(stage_wires)
@@ -187,8 +213,13 @@ impl CircuitSpec {
                         .into(),
                     )
                 })?,
-                OutputRef::Stage(i) => {
-                    *stage_wires.get(4 * (i / 2) + 3 * (i % 2)).ok_or_else(|| {
+                OutputRef::Stage(_) | OutputRef::StageWire(_) => {
+                    let i = match *output {
+                        OutputRef::Stage(i) => 4 * (i / 2) + 3 * (i % 2),
+                        OutputRef::StageWire(i) => i,
+                        OutputRef::Instance(_) => unreachable!(),
+                    };
+                    *stage_wires.get(i).ok_or_else(|| {
                         ragu_core::Error::InvalidWitness(
                             format!(
                                 "{}: declared stage output {i} is beyond the {} reserved wires",
@@ -213,7 +244,7 @@ impl CircuitSpec {
         let mut seen = alloc::vec![false; n];
         let inputs = instance
             .iter()
-            .chain(stage_wires)
+            .chain(&held)
             .copied()
             .filter(|&w| !is_output[w] && !core::mem::replace(&mut seen[w], true))
             .collect();
@@ -237,9 +268,8 @@ impl CircuitSpec {
 pub trait InternalCircuitVisitor<C: Cycle> {
     /// Visit the native (circuit-field) `circuit`, described by `spec`,
     /// whose honest witness is `make_witness()` and whose reserved stage
-    /// wires honestly hold `stage_values` (the $a$, $b$, $c$ and $d$ values
-    /// of each reserved gate, in gate order — see `capture_with_stage_rows`
-    /// in `ragu_testing::patcher`).
+    /// wires honestly hold `stage_values` (see [`StageValues`] and
+    /// `capture_with_stage_rows` in `ragu_testing::patcher`).
     ///
     /// # Errors
     ///
@@ -248,7 +278,7 @@ pub trait InternalCircuitVisitor<C: Cycle> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::CircuitField; 4]],
+        stage_values: &StageValues<C::CircuitField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()>;
 
@@ -264,7 +294,7 @@ pub trait InternalCircuitVisitor<C: Cycle> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::ScalarField; 4]],
+        stage_values: &StageValues<C::ScalarField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         let _ = (spec, circuit, stage_values, make_witness);
@@ -272,17 +302,54 @@ pub trait InternalCircuitVisitor<C: Cycle> {
     }
 }
 
-/// The honest values of stage `S`'s reserved gates, $a$, $b$, $c$ and $d$
-/// of each: what its stage polynomial commits to, alpha aside. Read off the
-/// polynomial, so a stage that commits the gates its witness emits gives its
-/// values where it places them.
+/// The honest values of the gates a circuit's stages reserve, from the gate
+/// after the SYSTEM gate, and which of their wires hold values.
+#[derive(Clone, Debug)]
+pub struct StageValues<F> {
+    /// The $a$, $b$, $c$ and $d$ values of each gate.
+    pub rows: Vec<[F; 4]>,
+    /// Whether each gate's stage holds all four of its wires, as a stage
+    /// that commits the gates its witness emits does. A stage that packs its
+    /// values holds $a$ and $d$ alone; its $b$ and $c$ stay zero, and free.
+    pub full: Vec<bool>,
+}
+
+impl<F: Copy> StageValues<F> {
+    /// The values of stages a circuit reserves one after another.
+    fn chain(stages: impl IntoIterator<Item = Self>) -> Self {
+        let (mut rows, mut full) = (Vec::new(), Vec::new());
+        for stage in stages {
+            rows.extend(stage.rows);
+            full.extend(stage.full);
+        }
+        Self { rows, full }
+    }
+
+    /// The wires the stages hold values at, four per gate as a capture
+    /// lists them: what an oracle pins.
+    pub fn held(&self) -> Vec<usize> {
+        self.full
+            .iter()
+            .enumerate()
+            .flat_map(|(gate, &full)| {
+                let columns: &[usize] = if full { &[0, 1, 2, 3] } else { &[0, 3] };
+                columns.iter().map(move |column| 4 * gate + column)
+            })
+            .collect()
+    }
+}
+
+/// The honest values of stage `S`'s reserved gates: what its stage
+/// polynomial commits to, alpha aside. Read off the polynomial, so a stage
+/// that commits the gates its witness emits gives its values where it
+/// places them.
 fn stage_values<'source, F: Field, R: Rank, S: Stage<F, R> + Default>(
     witness: S::Witness<'source>,
-) -> Result<Vec<[F; 4]>> {
+) -> Result<StageValues<F>> {
     let coefficients: Vec<F> = S::rx(F::ZERO, witness)?.iter_coeffs().collect();
     let n = R::n();
     let first = S::skip_gates();
-    Ok((first..first + <S as StageExt<F, R>>::num_gates())
+    let rows: Vec<_> = (first..first + <S as StageExt<F, R>>::num_gates())
         .map(|gate| {
             [
                 coefficients[2 * n - 1 - gate],
@@ -291,7 +358,9 @@ fn stage_values<'source, F: Field, R: Rank, S: Stage<F, R> + Default>(
                 coefficients[4 * n - 1 - gate],
             ]
         })
-        .collect())
+        .collect();
+    let full = alloc::vec![S::gates().is_some(); rows.len()];
+    Ok(StageValues { rows, full })
 }
 
 /// The unified slots a circuit covers, as instance positions, read off the
@@ -812,13 +881,12 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             stage_values::<_, R, native_points::BindingStage<C::NestedCurve, C::Profile>>(
                 &native_points.binding,
             )?;
-        let preamble_values = [
-            binding_values.as_slice(),
-            &stage_values::<_, R, native::stages::preamble::Stage<C, R, HEADER_SIZE>>(
+        let preamble_values = StageValues::chain([
+            binding_values.clone(),
+            stage_values::<_, R, native::stages::preamble::Stage<C, R, HEADER_SIZE>>(
                 &preamble_witness,
             )?,
-        ]
-        .concat();
+        ]);
         let outer_error_values = stage_values::<_, R, OuterError<C, R, C::Profile, HEADER_SIZE>>(
             &native_outer_error_witness,
         )?;
@@ -836,8 +904,9 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             stage_values::<_, R, native::stages::query::Stage<C, R, HEADER_SIZE>>(&query_witness)?;
         let eval_values =
             stage_values::<_, R, native::stages::eval::Stage<C, R, HEADER_SIZE>>(&eval_witness)?;
-        let chain =
-            |stages: &[&[[C::CircuitField; 4]]]| -> Vec<[C::CircuitField; 4]> { stages.concat() };
+        let chain = |stages: &[&StageValues<C::CircuitField>]| {
+            StageValues::chain(stages.iter().map(|&stage| stage.clone()))
+        };
         let preamble_outer_error = chain(&[&preamble_values, &outer_error_values]);
 
         // hashes_1 squeezes w, y, z and checks the sponge state the
@@ -1125,7 +1194,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         // stage, then the walk stage.
         let beta_endo = extract_endoscalar(builder.pre_beta())?;
         type Nested<C> = <C as Cycle>::NestedCurve;
-        let native_walk_values: Vec<[C::CircuitField; 4]> = [
+        let native_walk_values = StageValues::chain([
             binding_values.clone(),
             stage_values::<_, R, native_points::PreambleStage<Nested<C>, C::Profile>>(
                 &native_points.preamble,
@@ -1136,8 +1205,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             stage_values::<_, R, native_points::AbStage<Nested<C>, C::Profile>>(&native_points.ab)?,
             stage_values::<_, R, native_points::FStage<Nested<C>, C::Profile>>(&native_points.f)?,
             stage_values::<_, R, native_points::WalkStage<Nested<C>, C::Profile>>(&native_walk)?,
-        ]
-        .concat();
+        ]);
 
         let bind_endoscalar = native::circuits::bind_endoscalar::Circuit::<C, R>::new();
         let bind_endoscalar_witness = || {
@@ -1147,21 +1215,27 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
                 walk: &native_walk,
             })
         };
+        // The walk stage's endoscalar is packed a digit to a gate
+        // (`PackedEndoscalar`): every wire of its digit gates, then the a
+        // and d wires of the gates its other 49 bits fill.
+        let first = <native_points::WalkStage<Nested<C>, C::Profile> as Stage<_, R>>::skip_gates();
+        let digit_gates = first..first + ENDOSCALAR_DIGITS;
+        let endoscalar_wires = digit_gates
+            .flat_map(|gate| (0..4).map(move |column| 4 * (gate - 1) + column))
+            .chain(
+                (0..ENDOSCALAR_DIGITS + 2)
+                    .map(|bit| 4 * (first + ENDOSCALAR_DIGITS + bit / 2 - 1) + 3 * (bit % 2)),
+            );
         let bind_endoscalar_spec = CircuitSpec {
             name: "bind_endoscalar".into(),
-            outputs: stage_wire_indices::<
-                C::CircuitField,
-                R,
-                native_points::WalkStage<Nested<C>, C::Profile>,
-            >(|walk| wires_of(&walk.endoscalar))?
-            .into_iter()
-            .map(OutputRef::Stage)
-            .chain(
-                covered_outputs(&bind_endoscalar, bind_endoscalar_witness()?, coverage(&[]))?
-                    .into_iter()
-                    .map(OutputRef::Instance),
-            )
-            .collect(),
+            outputs: endoscalar_wires
+                .map(OutputRef::StageWire)
+                .chain(
+                    covered_outputs(&bind_endoscalar, bind_endoscalar_witness()?, coverage(&[]))?
+                        .into_iter()
+                        .map(OutputRef::Instance),
+                )
+                .collect(),
         };
         visitor.visit(
             &bind_endoscalar_spec,
@@ -1199,12 +1273,11 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
         // every other point are inputs. The points are the prover's own
         // witness, from `compute_p`.
         let own_o1 = builder.online_commitments()[crate::header::NUM_ONLINE_FP_POLYS - 1];
-        let endoscaling_values: Vec<[C::ScalarField; 4]> = [
+        let endoscaling_values = StageValues::chain([
             stage_values::<C::ScalarField, R, EndoscalarStage>(beta_endo)?,
             stage_values::<_, R, nested::stages::bridge_hash::Stage<C::HostCurve>>(own_o1)?,
             stage_values::<_, R, PointsStage<C::HostCurve, C::Profile>>(&points_witness)?,
-        ]
-        .concat();
+        ]);
 
         for step in 0..NumSteps::<C::Profile>::len() {
             let circuit =
@@ -1269,7 +1342,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             native_eval: builder.native_eval_commitment(),
             nested: nested_eval,
         };
-        let nested_values: Vec<[C::ScalarField; 4]> = [
+        let nested_values = StageValues::chain([
             endoscaling_values,
             stage_values::<_, R, nested::stages::preamble::Stage<C::HostCurve, R, C::Profile>>(
                 &nested_preamble,
@@ -1298,8 +1371,7 @@ impl<C: ProfiledCycle, R: Rank, const HEADER_SIZE: usize, B: crate::SelectableBa
             stage_values::<_, R, nested::stages::challenges::Stage<C::HostCurve, R, C::Profile>>(
                 &nested_challenges,
             )?,
-        ]
-        .concat();
+        ]);
         let nested_witness = || {
             Ok(nested::circuits::common::Witness {
                 online_fold: nested_online_fold.clone(),

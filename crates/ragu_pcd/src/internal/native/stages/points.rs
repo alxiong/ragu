@@ -68,7 +68,8 @@ use ragu_core::{
     maybe::Maybe,
 };
 use ragu_primitives::{
-    ENDOSCALAR_BITS, ENDOSCALAR_PRODUCTS, HoistedEndoscalar, Point, Uendo,
+    ENDOSCALAR_BITS, ENDOSCALAR_PRODUCTS, PackedEndoscalar, Point, Uendo,
+    allocator::Standard,
     consistent::Consistent,
     vec::{ConstLen, FixedVec, Len},
 };
@@ -623,7 +624,7 @@ pub struct F<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
 #[derive(Gadget)]
 pub struct Walk<'dr, D: Driver<'dr>, C: Affine<Base = D::F>, P: Profile> {
     #[ragu(gadget)]
-    pub endoscalar: HoistedEndoscalar<'dr, D>,
+    pub endoscalar: PackedEndoscalar<'dr, D>,
     #[ragu(gadget)]
     pub interstitials: FixedVec<Point<'dr, D, C>, NumSteps<P>>,
 }
@@ -819,7 +820,9 @@ points_stage!(
 
 /// The walk's stage: $\beta$'s bits, bound to `pre_beta` by
 /// `bind_endoscalar`, and the walk's outputs, one per step, the last of
-/// which is $P_n$; committed after $\beta$.
+/// which is $P_n$; committed after $\beta$. The endoscalar's digits take a
+/// gate each ([`PackedEndoscalar`]); its other bits and the outputs'
+/// coordinates follow, two to a gate.
 #[derive(Default)]
 pub struct WalkStage<C: Affine, P: Profile>(PhantomData<(C, P)>);
 
@@ -834,6 +837,10 @@ impl<C: Affine, R: Rank, P: Profile> staging::Stage<C::Base, R> for WalkStage<C,
         ENDOSCALAR_BITS + ENDOSCALAR_PRODUCTS + 2 * NumSteps::<P>::len()
     }
 
+    fn gates() -> Option<usize> {
+        Some(staging::count_gates::<C::Base, R, Self>())
+    }
+
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = C::Base>>(
         &self,
         dr: &mut D,
@@ -842,10 +849,17 @@ impl<C: Affine, R: Rank, P: Profile> staging::Stage<C::Base, R> for WalkStage<C,
     where
         Self: 'dr,
     {
+        // One allocator for the endoscalar's last bits and the coordinates,
+        // so that they share gates.
+        let allocator = &mut Standard::new();
         Ok(Walk {
-            endoscalar: HoistedEndoscalar::alloc(dr, witness.as_ref().map(|w| w.endoscalar))?,
+            endoscalar: PackedEndoscalar::alloc(
+                dr,
+                allocator,
+                witness.as_ref().map(|w| w.endoscalar),
+            )?,
             interstitials: FixedVec::try_from_fn(|i| {
-                Point::alloc(dr, witness.as_ref().map(|w| w.interstitials[i]))
+                Point::alloc_unchecked(dr, allocator, witness.as_ref().map(|w| w.interstitials[i]))
             })?,
         })
     }

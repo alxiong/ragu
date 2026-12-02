@@ -8,8 +8,8 @@ use arbitrary::Arbitrary;
 use ragu_circuits::Circuit;
 use ragu_core::{Result, pasta::Pasta};
 use ragu_pcd::fuzzing::patcher::{
-    CircuitSpec, InternalCircuitVisitor, OutputRef, Resolution, capture_internal_circuits,
-    capture_internal_circuits_bootstrap,
+    CircuitSpec, InternalCircuitVisitor, OutputRef, Resolution, StageValues,
+    capture_internal_circuits, capture_internal_circuits_bootstrap,
 };
 use ragu_testing::patcher::{
     Capture, Prepared, ProbeOutcome, capture_with_stage_rows, discover_free_advice, forced_by,
@@ -25,14 +25,14 @@ pub fn capture_checked<'w, F: Field, Cir: Circuit<F>>(
     name: &str,
     spec: &CircuitSpec,
     circuit: &Cir,
-    stage_values: &[[F; 4]],
+    stage_values: &StageValues<F>,
     make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
 ) -> Result<(Capture<F>, Resolution)> {
-    let cap = capture_with_stage_rows(circuit, make_witness()?, stage_values)
+    let cap = capture_with_stage_rows(circuit, make_witness()?, &stage_values.rows)
         .unwrap_or_else(|error| panic!("{name}: honest capture failed: {error:?}"));
     assert_eq!(
         cap.stage_wires.len(),
-        4 * stage_values.len(),
+        4 * stage_values.rows.len(),
         "{name}: stage wires"
     );
     assert!(
@@ -52,7 +52,7 @@ pub fn capture_checked<'w, F: Field, Cir: Circuit<F>>(
             "nested collapse must declare x, y, u and every exported point coordinate",
         );
     }
-    let resolution = spec.resolve(&cap.instance, &cap.stage_wires)?;
+    let resolution = spec.resolve(&cap.instance, &cap.stage_wires, &stage_values.held())?;
     assert!(!resolution.outputs.is_empty(), "{name}: nothing to watch");
     Ok((cap, resolution))
 }

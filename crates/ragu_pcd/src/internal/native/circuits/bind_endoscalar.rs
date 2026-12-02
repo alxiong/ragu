@@ -153,7 +153,8 @@ impl<C: ProfiledCycle, R: Rank> MultiStageCircuit<C::CircuitField, R> for Circui
         let pre_beta = unified_output.pre_beta.read(dr, allocator)?;
         let pre_beta = EndoscalarChallenge::from_element(dr, pre_beta.into_inner())?;
         let extracted = HoistedEndoscalar::hoist(dr, Endoscalar::extract(pre_beta))?;
-        extracted.enforce_conservative_equal(dr, &walk.endoscalar)?;
+        let staged = walk.endoscalar.unpack(dr)?;
+        extracted.enforce_conservative_equal(dr, &staged)?;
 
         // The walk's last interstitial is P_n: pin it to the instance, where
         // a parent reads it.

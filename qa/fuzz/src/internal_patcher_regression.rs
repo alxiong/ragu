@@ -29,8 +29,8 @@
 //!   conclusive one) on a spread of single-wire cheats, none of which is a
 //!   signal; their timings are printed for the record.
 //! * a full single-wire sweep — every cheatable wire of every circuit is
-//!   nudged through the prepared probe: no violation, and enough probes
-//!   accepted that the sweep is not vacuous.
+//!   nudged through the prepared probe: no violation, and every cheatable
+//!   wire reached, so the sweep is not vacuous.
 //!
 //! The circuits are captured at three points of a small tree: the bootstrap
 //! base case (over two synthesized dummy children, where `collapse`
@@ -56,8 +56,8 @@ use ragu_core::{
 use ragu_pcd::{
     ApplicationBuilder,
     fuzzing::patcher::{
-        CircuitSpec, InternalCircuitVisitor, OutputRef, Resolution, capture_internal_circuits,
-        capture_internal_circuits_bootstrap,
+        CircuitSpec, InternalCircuitVisitor, OutputRef, Resolution, StageValues,
+        capture_internal_circuits, capture_internal_circuits_bootstrap,
     },
 };
 use ragu_testing::{
@@ -76,7 +76,9 @@ use crate::internal_patcher::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Census {
     name: String,
-    /// Reserved stage wires (two per reserved gate).
+    /// Reserved stage wires the stages hold values at: two per gate of a
+    /// stage that packs its values, four per gate of one that commits the
+    /// gates its witness emits.
     stage_wires: usize,
     wires: usize,
     instance: usize,
@@ -103,7 +105,7 @@ fn capture_check<'w, F: Field, Cir: Circuit<F>>(
     point: &str,
     spec: &CircuitSpec,
     circuit: &Cir,
-    stage_values: &[[F; 4]],
+    stage_values: &StageValues<F>,
     make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
 ) -> Result<Check> {
     let name = spec.name.as_str();
@@ -159,7 +161,10 @@ fn capture_check<'w, F: Field, Cir: Circuit<F>>(
 
     let point = point.to_owned();
     let spec = spec.clone();
-    Ok(Box::new(move || check(&point, &spec, &cap, &resolution)))
+    let held = stage_values.held();
+    Ok(Box::new(move || {
+        check(&point, &spec, &cap, &resolution, &held)
+    }))
 }
 
 /// Run the same static checks and full sweeps against a recorded circuit.
@@ -168,6 +173,7 @@ fn check<F: Field>(
     spec: &CircuitSpec,
     cap: &Capture<F>,
     resolution: &Resolution,
+    held: &[usize],
 ) -> Result<Census> {
     let name = spec.name.as_str();
     let rec = &cap.recorder;
@@ -185,7 +191,7 @@ fn check<F: Field>(
             name: "hashes_1 (wrong)".into(),
             outputs: vec![OutputRef::Instance(0)],
         }
-        .resolve(&cap.instance, &cap.stage_wires)?;
+        .resolve(&cap.instance, &cap.stage_wires, held)?;
         let mut granted = wrong.inputs.clone();
         granted.extend(free.iter().copied().filter(|w| !wrong.outputs.contains(w)));
         let forced = forced_by(&rec.events, &rec.values, &granted);
@@ -268,10 +274,13 @@ fn check<F: Field>(
             ))
             .collect::<Vec<_>>(),
     );
-    assert!(
-        report.pinned > 0,
-        "{name}@{point}: a sweep with no accepted probe is vacuous ({} rejected)",
-        report.rejected,
+    // A circuit whose every free wire is constrained rejects every nudge,
+    // as an endoscaling step does once its endoscalar's gates are full: the
+    // sweep is not vacuous if it reaches every cheatable wire.
+    assert_eq!(
+        report.pinned + report.rejected,
+        cheatable.len(),
+        "{name}@{point}: every cheatable wire must be swept",
     );
 
     if !sample.is_empty() {
@@ -288,7 +297,7 @@ fn check<F: Field>(
 
     Ok(Census {
         name: spec.name.clone(),
-        stage_wires: cap.stage_wires.len(),
+        stage_wires: held.len(),
         wires: rec.values.len(),
         instance: cap.instance.len(),
         outputs: resolution.outputs.len(),
@@ -326,7 +335,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for CaptureChecker {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::CircuitField; 4]],
+        stage_values: &StageValues<C::CircuitField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         self.checks.push(capture_check(
@@ -343,7 +352,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for CaptureChecker {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::ScalarField; 4]],
+        stage_values: &StageValues<C::ScalarField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         self.checks.push(capture_check(
@@ -662,7 +671,7 @@ impl GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[F; 4]],
+        stage_values: &StageValues<F>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         let (cap, resolution) =
@@ -710,7 +719,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::CircuitField; 4]],
+        stage_values: &StageValues<C::CircuitField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == self.native {
@@ -723,7 +732,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[[C::ScalarField; 4]],
+        stage_values: &StageValues<C::ScalarField>,
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == self.nested {

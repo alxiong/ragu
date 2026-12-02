@@ -54,9 +54,11 @@ use udon::{
 
 use crate::{
     Boolean, Element, Nonzero, NonzeroBank, Point,
+    allocator::Allocator,
     boolean::decompose,
     consistent::Consistent,
     promotion::Demoted,
+    util::InternalMaybe,
     vec::{CollectFixed, ConstLen, FixedVec},
 };
 
@@ -720,6 +722,130 @@ impl<'dr, D: Driver<'dr>> HoistedEndoscalar<'dr, D> {
 impl<'dr, D: Driver<'dr>> Consistent<'dr, D> for HoistedEndoscalar<'dr, D> {
     fn enforce_consistent(&self, dr: &mut D) -> Result<()> {
         Self::alloc(dr, self.endoscalar.value.clone())?.enforce_conservative_equal(dr, self)
+    }
+}
+
+/// An endoscalar laid out for a stage that commits the gates its witness
+/// emits (`Stage::gates` in `ragu_circuits`): one gate $(p, s, q, \bar{e}_1)$ per digit
+/// $(s, e_1, e_2)$, where $p = e_1 e_2$, $q = p s$ and
+/// $\bar{e}_1 = 1 - e_1$, then each digit's $e_2$ and the two initial bits,
+/// two to a gate.
+///
+/// A digit's four values fill one gate, whose equations $p s = q$ and
+/// $q \bar{e}_1 = 0$ an honest digit satisfies, where
+/// [`HoistedEndoscalar`]'s five values packed two to a gate fill two and a
+/// half: the endoscalar takes $47 + 25 = 72$ gates instead of $119$.
+/// [`unpack`](Self::unpack) gives the [`HoistedEndoscalar`] these wires stand
+/// for, without a gate.
+///
+/// # Soundness
+///
+/// The gate equations alone make neither the bits boolean nor $p$ the
+/// product $e_1 e_2$. As for [`HoistedEndoscalar`], the circuit that owns
+/// the stage's contract enforces it on the unpacked gadget, through
+/// [`Consistent`] or a conservative equality with an endoscalar it
+/// constrains.
+///
+#[derive(Gadget)]
+pub struct PackedEndoscalar<'dr, D: Driver<'dr>> {
+    /// Each digit's gate, in digit order.
+    #[ragu(gadget)]
+    digits: FixedVec<PackedDigit<'dr, D>, ConstLen<ENDOSCALAR_DIGITS>>,
+    /// Each digit's $e_2$, in digit order.
+    #[ragu(gadget)]
+    e2: FixedVec<Boolean<'dr, D>, ConstLen<ENDOSCALAR_DIGITS>>,
+    /// The initial bits $(s_0, e_0)$.
+    #[ragu(gadget)]
+    initial: FixedVec<Boolean<'dr, D>, ConstLen<2>>,
+    #[ragu(value)]
+    value: DriverValue<D, Uendo>,
+}
+
+/// One digit's gate in a [`PackedEndoscalar`]: its $a$, $b$, $c$ and $d$
+/// wires.
+#[derive(Gadget)]
+struct PackedDigit<'dr, D: Driver<'dr>> {
+    #[ragu(gadget)]
+    p: Boolean<'dr, D>,
+    #[ragu(gadget)]
+    sign: Boolean<'dr, D>,
+    #[ragu(gadget)]
+    q: Boolean<'dr, D>,
+    #[ragu(gadget)]
+    not_e1: Boolean<'dr, D>,
+}
+
+impl<'dr, D: Driver<'dr>> PackedEndoscalar<'dr, D> {
+    /// Emits a gate per digit, then allocates each digit's $e_2$ and the
+    /// two initial bits with `allocator`, which packs them two to a gate.
+    ///
+    /// This costs $47$ gates and $49$ allocations, and enforces nothing.
+    ///
+    /// # Soundness
+    ///
+    /// Nothing constrains the wires; see the type's documentation.
+    pub fn alloc<A: Allocator<'dr, D>>(
+        dr: &mut D,
+        allocator: &mut A,
+        value: DriverValue<D, Uendo>,
+    ) -> Result<Self> {
+        let bit = |i: usize| value.as_ref().map(move |v| v.bit(i));
+        let digits = FixedVec::try_from_fn(|i| {
+            let base = 2 + 3 * i;
+            let (s, e1, e2) = (bit(base), bit(base + 1), bit(base + 2));
+            let p = D::just(|| *e1.snag() && *e2.snag());
+            let q = D::just(|| *p.snag() && *s.snag());
+            let not_e1 = e1.not();
+            let (p_wire, s_wire, q_wire, extra) =
+                dr.gate(|| Ok((p.coeff().take(), s.coeff().take(), q.coeff().take())))?;
+            let not_e1_wire = dr.assign_extra(extra, || Ok(not_e1.coeff().take()))?;
+            Ok(PackedDigit {
+                p: Boolean::new_unchecked(p_wire, p),
+                sign: Boolean::new_unchecked(s_wire, s),
+                q: Boolean::new_unchecked(q_wire, q),
+                not_e1: Boolean::new_unchecked(not_e1_wire, not_e1),
+            })
+        })?;
+        let mut alloc_bit = |dr: &mut D, value: DriverValue<D, bool>| {
+            let wire = allocator.alloc(dr, || Ok(value.coeff().take()))?;
+            Ok::<_, Error>(Boolean::new_unchecked(wire, value))
+        };
+        let e2 = FixedVec::try_from_fn(|i| alloc_bit(dr, bit(4 + 3 * i)))?;
+        let initial = FixedVec::try_from_fn(|i| alloc_bit(dr, bit(i)))?;
+        Ok(PackedEndoscalar {
+            digits,
+            e2,
+            initial,
+            value,
+        })
+    }
+
+    /// The [`HoistedEndoscalar`] these wires stand for: each digit's $e_1$
+    /// is $1 - \bar{e}_1$, a linear combination, so this costs no gate.
+    ///
+    /// # Errors
+    ///
+    /// Propagates any error from rebinding the wires.
+    pub fn unpack(&self, dr: &mut D) -> Result<HoistedEndoscalar<'dr, D>> {
+        let mut bits = Vec::with_capacity(ENDOSCALAR_BITS);
+        let mut products = Vec::with_capacity(ENDOSCALAR_PRODUCTS);
+        for initial in self.initial.iter() {
+            bits.push(Demoted::new(initial)?);
+        }
+        for (digit, e2) in self.digits.iter().zip(self.e2.iter()) {
+            bits.push(Demoted::new(&digit.sign)?);
+            bits.push(Demoted::new(&digit.not_e1.not(dr))?);
+            bits.push(Demoted::new(e2)?);
+            products.push(Demoted::new(&digit.p)?);
+            products.push(Demoted::new(&digit.q)?);
+        }
+        Ok(HoistedEndoscalar {
+            endoscalar: Endoscalar {
+                bits: bits.into_iter().collect_fixed()?,
+                value: self.value.clone(),
+            },
+            products: products.into_iter().collect_fixed()?,
+        })
     }
 }
 
@@ -1561,6 +1687,41 @@ mod tests {
             r.enforce_consistent(dr)?;
             assert_eq!(dr.num_gates(), wires);
 
+            Ok(())
+        })?;
+
+        Ok(())
+    }
+
+    /// A packed endoscalar takes a gate per digit and its 49 remaining bits
+    /// two to a gate, satisfies every gate it emits, and unpacks, without a
+    /// gate, to the hoisted endoscalar of the same value: the same scaling
+    /// and lift, and its contracts hold.
+    #[test]
+    fn test_packed_endoscalar() -> Result<()> {
+        let p = EpAffine::generator();
+        let r = random_endoscalar();
+        let expected = EndoscalarTest { value: r }.scale(&p);
+        let expected_lift: Fp = EndoscalarTest { value: r }.lift();
+
+        Simulator::simulate((p, r), |dr, witness| {
+            let (p, r) = witness.cast();
+            let p = Point::alloc(dr, p.clone())?;
+
+            dr.reset();
+            let packed = super::PackedEndoscalar::alloc(dr, &mut Standard::new(), r.clone())?;
+            let tail = super::ENDOSCALAR_DIGITS + 2;
+            assert_eq!(dr.num_gates(), super::ENDOSCALAR_DIGITS + tail.div_ceil(2));
+
+            dr.reset();
+            let unpacked = packed.unpack(dr)?;
+            assert_eq!(dr.num_gates(), 0);
+            assert_eq!(unpacked.group_scale(dr, &p)?.value().take(), expected);
+            assert_eq!(*unpacked.lift(dr)?.value().take(), expected_lift);
+            unpacked.enforce_consistent(dr)?;
+
+            let hoisted = HoistedEndoscalar::alloc(dr, r.clone())?;
+            ragu_core::gadgets::Gadget::enforce_conservative_equal(&hoisted, dr, &unpacked)?;
             Ok(())
         })?;
 

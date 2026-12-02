@@ -29,7 +29,7 @@ use alloc::vec;
 use ragu_circuits::{
     WithAux,
     polynomials::Rank,
-    staging::{MultiStageCircuit, Stage, StageBuilder},
+    staging::{MultiStageCircuit, Stage, StageBuilder, count_gates},
 };
 use ragu_core::{
     Result,
@@ -38,7 +38,8 @@ use ragu_core::{
     maybe::Maybe,
 };
 use ragu_primitives::{
-    ENDOSCALAR_BITS, ENDOSCALAR_PRODUCTS, GadgetExt, HoistedEndoscalar, NonzeroBank, Point, Uendo,
+    ENDOSCALAR_BITS, ENDOSCALAR_PRODUCTS, GadgetExt, NonzeroBank, PackedEndoscalar, Point, Uendo,
+    allocator::Standard,
     consistent::Consistent,
     vec::{FixedVec, Len},
 };
@@ -91,8 +92,8 @@ impl<N: Len, E: Len> Len for NumStepsLen<N, E> {
 
 /// Stage for allocating the endoscalar witness: its bits and, hoisted so
 /// that every step selects its digit points in two gates, its per-digit bit
-/// products. The nested collapse circuit re-emits the gadget's contracts
-/// once.
+/// products, packed a digit to a gate ([`PackedEndoscalar`]). The nested
+/// collapse circuit re-emits the unpacked gadget's contracts once.
 #[derive(Default)]
 pub struct EndoscalarStage;
 
@@ -103,8 +104,12 @@ impl<F: Field, R: Rank> Stage<F, R> for EndoscalarStage {
         ENDOSCALAR_BITS + ENDOSCALAR_PRODUCTS
     }
 
+    fn gates() -> Option<usize> {
+        Some(count_gates::<F, R, Self>())
+    }
+
     type Witness<'source> = Uendo;
-    type OutputKind = Kind![F; HoistedEndoscalar<'_, _>];
+    type OutputKind = Kind![F; PackedEndoscalar<'_, _>];
 
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = F>>(
         &self,
@@ -114,7 +119,7 @@ impl<F: Field, R: Rank> Stage<F, R> for EndoscalarStage {
     where
         Self: 'dr,
     {
-        HoistedEndoscalar::alloc(dr, witness)
+        PackedEndoscalar::alloc(dr, &mut Standard::new(), witness)
     }
 }
 
@@ -356,7 +361,9 @@ where
         // curve membership and the hoisted endoscalar's, boolean bits with
         // product wires the products of those bits. This only constrains the
         // Horner accumulation relationship between inputs and interstitials.
-        let endoscalar = endoscalar_guard.unenforced(dr, witness.as_ref().map(|w| w.endoscalar))?;
+        let endoscalar = endoscalar_guard
+            .unenforced(dr, witness.as_ref().map(|w| w.endoscalar))?
+            .unpack(dr)?;
         let points = points_guard.unenforced(dr, witness.as_ref().map(|w| w.points))?;
 
         // acc = initial or previous interstitial, depending on step index
