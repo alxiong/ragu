@@ -98,6 +98,40 @@ impl<'dr, D: Driver<'dr, F = C::Base>, C: Affine> Point<'dr, D, C> {
         ))
     }
 
+    /// Allocates a point's coordinates with `allocator`, without the curve
+    /// equation: an allocation per coordinate and no other gate.
+    ///
+    /// This is for the witness of a stage that commits the gates it emits,
+    /// whose point is its two coordinates; a circuit that loads the stage
+    /// enforces the curve equation, through [`Consistent`] or by holding
+    /// the point to one it constrains.
+    ///
+    /// # Soundness
+    ///
+    /// Nothing constrains the coordinates. The caller must enforce the curve
+    /// equation before using the result as an ordinary [`Point`].
+    ///
+    /// # Errors
+    ///
+    /// Returns a witness-generation error if witness input is the identity.
+    pub fn alloc_unchecked<A: crate::allocator::Allocator<'dr, D>>(
+        dr: &mut D,
+        allocator: &mut A,
+        p: DriverValue<D, C>,
+    ) -> Result<Self> {
+        let coordinates = D::try_just(|| {
+            p.take().coordinates().ok_or_else(|| {
+                Error::InvalidWitness("point at infinity cannot be witnessed".into())
+            })
+        })?;
+        let x = Element::alloc(dr, allocator, coordinates.as_ref().map(|(x, _)| *x))?;
+        let y = Element::alloc(dr, allocator, coordinates.as_ref().map(|(_, y)| *y))?;
+        Ok(Point::new_unchecked(
+            Nonzero::new_unchecked(x),
+            Nonzero::new_unchecked(y),
+        ))
+    }
+
     /// Embeds a constant point.
     ///
     /// # Errors

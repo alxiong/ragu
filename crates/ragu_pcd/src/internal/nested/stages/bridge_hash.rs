@@ -3,7 +3,8 @@
 //!
 //! The stage sits between the endoscalar stage, whose size the endoscalar
 //! encoding fixes, and the points stage, so its gates do not move when the
-//! walk or the preamble grows. The honest prover constructs the stage
+//! walk or the preamble grows. Its witness emits one gate,
+//! $(x, 0, 0, y)$ ([`Stage::gates`]). The honest prover constructs the stage
 //! polynomial with a zero alpha, so the point's two coordinates are its only
 //! nonzero coefficients, giving the commitment
 //! $H^{bridge}(O_1) = x \cdot G_i + y \cdot G_j$ for two fixed generators.
@@ -21,16 +22,21 @@
 //! Only the honest prover's encoding is recomputed by [`digest`]; anchor
 //! applications must recompute advancement natively and accept only
 //! canonical-chain anchors.
+//!
+//! [`Stage::gates`]: ragu_circuits::staging::Stage::gates
 
 use core::marker::PhantomData;
 
-use ragu_circuits::{polynomials::Rank, staging::StageExt};
+use ragu_circuits::{
+    polynomials::Rank,
+    staging::{StageExt, count_gates},
+};
 use ragu_core::{
     Result,
     drivers::{Driver, DriverValue},
     gadgets::{Bound, Gadget, Kind},
 };
-use ragu_primitives::{Point, io::Write};
+use ragu_primitives::{Point, allocator::Standard, io::Write};
 use udon::{curve::EndomorphismAffine as Affine, field::Field};
 
 use crate::internal::endoscalar::EndoscalarStage;
@@ -57,6 +63,10 @@ impl<C: Affine, R: Rank> ragu_circuits::staging::Stage<C::Base, R> for Stage<C> 
         2
     }
 
+    fn gates() -> Option<usize> {
+        Some(count_gates::<C::Base, R, Self>())
+    }
+
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = C::Base>>(
         &self,
         dr: &mut D,
@@ -65,8 +75,10 @@ impl<C: Affine, R: Rank> ragu_circuits::staging::Stage<C::Base, R> for Stage<C> 
     where
         Self: 'dr,
     {
+        // The coordinates, paired into one gate: (x, 0, 0, y). The nested
+        // collapse circuit holds the point to the preamble's `O1`.
         Ok(Output {
-            o1: Point::alloc(dr, witness)?,
+            o1: Point::alloc_unchecked(dr, &mut Standard::new(), witness)?,
         })
     }
 }

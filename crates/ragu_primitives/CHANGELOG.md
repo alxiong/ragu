@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added `Point::alloc_unchecked`, which allocates a point's coordinates
+  without the curve equation, for a stage that commits the gates it emits.
 - `decompose_n` decomposes a field element into a caller-chosen number of bits.
 - `enforce_le_bits` for inclusive constant bounds on little-endian bits.
 - `Element::enforce_le` and `Element::enforce_lt` bound a field element by a
