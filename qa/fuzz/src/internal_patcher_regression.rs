@@ -394,20 +394,19 @@ fn expected(name: &str, point: &str) -> Census {
             (368, 7741, 40, 2, 0, 2, 695)
         }
         "bind_beta" => (164, 7295, 40, 56, 0, 56, 622),
-        "bind_endoscalar" if point == "bootstrap" || point == "leaves" => {
-            (392, 2592, 40, 245, 0, 245, 453)
-        }
-        "bind_endoscalar" if point == "nodes" => (392, 2592, 40, 245, 0, 245, 454),
-        "native_endoscaling_step_0" => (392, 20029, 1, 2, 0, 2, 196),
+        "bind_endoscalar" if point == "bootstrap" => (460, 2451, 40, 245, 0, 245, 347),
+        "bind_endoscalar" if point == "leaves" => (460, 2451, 40, 245, 0, 245, 352),
+        "bind_endoscalar" if point == "nodes" => (460, 2451, 40, 245, 0, 245, 343),
         // The last step of either walk takes the points the others leave.
-        "native_endoscaling_step_8" => (392, 8004, 1, 2, 0, 2, 195),
-        step if step.starts_with("native_endoscaling_step_") => (392, 20029, 1, 2, 0, 2, 195),
-        "endoscaling_step_10" => (434, 12897, 0, 2, 0, 2, 216),
-        step if step.starts_with("endoscaling_step_") => (434, 20112, 0, 2, 0, 2, 216),
-        "nested_collapse" if point == "bootstrap" => (934, 5058, 37, 47, 0, 47, 391),
-        "nested_collapse" if point == "leaves" => (934, 5058, 37, 48, 0, 48, 389),
-        "nested_collapse" if point == "nodes" => (934, 5058, 37, 48, 0, 48, 390),
-        "nested_compute_v" => (934, 4966, 37, 1, 0, 1, 469),
+        "native_endoscaling_step_8" => (460, 7863, 1, 2, 0, 2, 68),
+        step if step.starts_with("native_endoscaling_step_") => (460, 19888, 1, 2, 0, 2, 68),
+        "endoscaling_step_10" => (486, 12756, 0, 2, 0, 2, 96),
+        step if step.starts_with("endoscaling_step_") => (486, 19971, 0, 2, 0, 2, 96),
+        "nested_collapse" if point == "bootstrap" => (1006, 4917, 37, 47, 0, 47, 263),
+        "nested_collapse" if point == "leaves" || point == "nodes" => {
+            (1006, 4917, 37, 48, 0, 48, 261)
+        }
+        "nested_compute_v" => (1006, 4825, 37, 1, 0, 1, 339),
         other => panic!("no census pinned for {other}"),
     };
     let (pinned, rejected) = match (name, point) {
@@ -422,24 +421,16 @@ fn expected(name: &str, point: &str) -> Census {
         ("bind_challenges_3", "bootstrap") => (12, 685),
         ("bind_challenges_3", "leaves" | "nodes") => (10, 685),
         ("bind_beta", _) => (8, 614),
-        ("bind_endoscalar", "bootstrap") => (96, 357),
-        ("bind_endoscalar", "leaves") => (102, 351),
-        ("bind_endoscalar", "nodes") => (105, 349),
-        ("native_endoscaling_step_0", "bootstrap") => (95, 101),
-        ("native_endoscaling_step_0", "leaves") => (101, 95),
-        ("native_endoscaling_step_0", "nodes") => (104, 92),
-        (step, "bootstrap") if step.starts_with("native_endoscaling_step_") => (95, 100),
-        (step, "leaves") if step.starts_with("native_endoscaling_step_") => (101, 94),
-        (step, "nodes") if step.starts_with("native_endoscaling_step_") => (104, 91),
-        (step, "bootstrap") if step.starts_with("endoscaling_step_") => (94, 122),
-        (step, "leaves") if step.starts_with("endoscaling_step_") => (100, 116),
-        (step, "nodes") if step.starts_with("endoscaling_step_") => (103, 113),
-        ("nested_collapse", "bootstrap") => (112, 279),
-        ("nested_collapse", "leaves") => (117, 272),
-        ("nested_collapse", "nodes") => (120, 270),
-        ("nested_compute_v", "bootstrap") => (111, 358),
-        ("nested_compute_v", "leaves") => (117, 352),
-        ("nested_compute_v", "nodes") => (120, 349),
+        ("bind_endoscalar", "bootstrap") => (1, 346),
+        ("bind_endoscalar", "leaves") => (1, 351),
+        ("bind_endoscalar", "nodes") => (1, 342),
+        // Every free wire of a step is constrained, so the sweep rejects
+        // every nudge.
+        (step, _) if step.starts_with("native_endoscaling_step_") => (0, 68),
+        (step, _) if step.starts_with("endoscaling_step_") => (0, 96),
+        ("nested_collapse", "bootstrap") => (8, 255),
+        ("nested_collapse", "leaves" | "nodes") => (7, 254),
+        ("nested_compute_v", _) => (7, 332),
         other => panic!("no sweep tallies pinned for {other:?}"),
     };
     Census {
