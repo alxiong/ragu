@@ -76,7 +76,7 @@ use alloc::{format, string::String, vec::Vec};
 use ragu_circuits::{
     Circuit,
     polynomials::Rank,
-    staging::{MultiStage, Stage, StageExt, stage_wire_indices, wires_of},
+    staging::{MultiStage, Stage, StageExt, StageReader, stage_wire_indices, wires_of},
 };
 use ragu_core::{
     Cycle, Result,
@@ -266,18 +266,18 @@ pub trait InternalCircuitVisitor<C: Cycle> {
     }
 }
 
-/// The honest values of stage `S`'s reserved wires, in injection order and
-/// padded with zeros to the two wires per gate the stage reserves: what its
-/// stage polynomial commits to, alpha aside. Runs the stage on the extractor
-/// emulator, as `StageExt::rx` does.
+/// The honest values of stage `S`'s reserved wires, the $a$ and $d$ wires
+/// of each of its gates: what its stage polynomial commits to, alpha aside.
+/// Read off the polynomial, so a stage that commits the gates its witness
+/// emits gives its values where it places them.
 fn stage_values<'source, F: Field, R: Rank, S: Stage<F, R> + Default>(
     witness: S::Witness<'source>,
 ) -> Result<Vec<F>> {
-    let mut dr = Emulator::extractor();
-    let output = S::default().witness(&mut dr, Always::maybe_just(|| witness))?;
-    let mut values = dr.wires(&output)?;
-    values.resize(2 * <S as StageExt<F, R>>::num_gates(), F::ZERO);
-    Ok(values)
+    let reader = StageReader::<F, R>::new(&S::rx(F::ZERO, witness)?);
+    let first = 2 * (S::skip_gates() - 1);
+    Ok((first..first + 2 * <S as StageExt<F, R>>::num_gates())
+        .map(|index| reader.read(index))
+        .collect())
 }
 
 /// The unified slots a circuit covers, as instance positions, read off the

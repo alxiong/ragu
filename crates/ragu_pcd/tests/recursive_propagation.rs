@@ -1441,7 +1441,7 @@ mod commitments {
     use ragu_backend::{Backend, ReferenceBackend};
     use ragu_circuits::{
         polynomials::{Rank, sparse},
-        staging::Stage,
+        staging::{Stage, StageExt},
     };
     use ragu_core::{
         Cycle, FixedGenerators, Result,
@@ -1477,7 +1477,7 @@ mod commitments {
         // Change every lift, the base-case sign and their padding wires, then
         // the system alpha and the blind gate's two wires, which no mask
         // holds and which are fixed to zero for this stage.
-        let coefficients = (0..ChallengeStage::values())
+        let coefficients = (0..2 * <ChallengeStage as StageExt<_, R>>::num_gates())
             .map(|slot| {
                 let gate = ChallengeStage::skip_gates() + slot / 2;
                 if slot % 2 == 0 {

@@ -973,7 +973,7 @@ mod claim_values {
         assert!(app.verify_differential(&sibling, inputs.verifier_rng())?);
         let sign =
             stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, crate::profile::Standard>>(
-                |stage| wires_of(&stage.base_case.lift),
+                |stage| wires_of(&stage.base_case),
             )?[0];
         assert_eq!(
             StageReader::new(&honest.proof().nested_challenges_rx).read(sign),

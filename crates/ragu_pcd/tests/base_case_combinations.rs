@@ -168,7 +168,7 @@ fn check_signs(app: &support::App, inputs: &support::Inputs) -> Result<()> {
     ];
     let sign_wire =
         stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, crate::profile::Standard>>(
-            |stage| wires_of(&stage.base_case.lift),
+            |stage| wires_of(&stage.base_case),
         )?[0];
     // Only Dummy x Dummy selects +1. In particular, one Dummy input or
     // ordinary unit headers must not select the exception.
@@ -566,8 +566,8 @@ fn nested_collapse_uses_challenge_stage_y_even_in_bootstrap() -> Result<()> {
             stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, crate::profile::Standard>>(
                 |stage| {
                     Ok(vec![
-                        *stage.pairs[challenges::Y].lift.wire(),
-                        *stage.base_case.lift.wire(),
+                        *stage.lifts[challenges::Y].wire(),
+                        *stage.base_case.wire(),
                     ])
                 },
             )?;

@@ -993,10 +993,12 @@ mod challenge_stage {
             );
         }
 
+        // The d wire of the sign's gate, which the stage leaves zero.
         let pad =
             stage_wire_indices::<_, R, challenges::Stage<EqAffine, R, crate::profile::Standard>>(
-                |stage| wires_of(&stage.base_case.zero),
-            )?[0];
+                |stage| wires_of(&stage.base_case),
+            )?[0]
+                + 1;
         let mut stale = child.proof().clone();
         assert_eq!(
             StageReader::new(&stale.nested_challenges_rx).read(pad),

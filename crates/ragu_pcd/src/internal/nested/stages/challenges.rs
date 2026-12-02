@@ -4,8 +4,9 @@
 //! The nested side squeezes nothing; every challenge it uses is the lift
 //! ([`challenge`]) of a native one. This stage holds those lifts, one per
 //! native challenge, then the base-case sign and the lift of `pre_beta`, at
-//! the $a$-wire of consecutive gates with the $d$-wire zero, and is committed
-//! with a **zero alpha**. Its commitment is then a fixed linear
+//! the $a$-wire of consecutive gates with every other wire zero: each is a
+//! gate the stage's witness emits ([`Stage::gates`]). It is committed with a
+//! **zero alpha**. Its commitment is then a fixed linear
 //! combination of the nested-curve generators,
 //!
 //! $$C_s = \sum_i \mathrm{lift}(\mathrm{ch}_i) \cdot G_{\mathrm{idx}(i)},$$
@@ -48,13 +49,14 @@
 //! [`is_bootstrap`]), and compares coefficients.
 //!
 //! [`challenge`]: crate::internal::nested::challenge
+//! [`Stage::gates`]: ragu_circuits::staging::Stage::gates
 //! [`StageExt::generator_index_for_a`]: ragu_circuits::staging::StageExt::generator_index_for_a
 //! [`BindingStage`]: crate::internal::native::stages::points::BindingStage
 //! [`Batch::queries`]: crate::internal::nested::pcs::Batch::queries
 
 use core::marker::PhantomData;
 
-use ragu_circuits::polynomials::Rank;
+use ragu_circuits::{polynomials::Rank, staging::count_gates};
 use ragu_core::{
     Result,
     drivers::{Driver, DriverValue},
@@ -207,42 +209,32 @@ pub fn is_bootstrap<P: crate::profile::Profile>(
     Ok(circuit_id == crate::step::InternalStepIndex::Bootstrap.circuit_index::<P>()?)
 }
 
-/// Prover-internal output gadget for this stage: each lift followed by the
-/// zero that keeps the next lift at an $a$-wire, then the base-case sign and
-/// $\beta$ with theirs.
+/// Prover-internal output gadget for this stage: the lifts, the base-case
+/// sign and $\beta$, each at the $a$ wire of its own gate.
 ///
 /// This is stage communication data, not part of any circuit's public
 /// instance.
 #[derive(Gadget, Write)]
 pub struct Output<'dr, D: Driver<'dr>> {
     #[ragu(gadget)]
-    pub pairs: FixedVec<Pair<'dr, D>, Len>,
+    pub lifts: FixedVec<Element<'dr, D>, Len>,
     #[ragu(gadget)]
-    pub base_case: Pair<'dr, D>,
+    pub base_case: Element<'dr, D>,
     #[ragu(gadget)]
-    pub beta: Pair<'dr, D>,
+    pub beta: Element<'dr, D>,
 }
 
 impl<'dr, D: Driver<'dr>> Output<'dr, D> {
     /// The lift of the challenge `T`, tagged as `T`: the value the nested
     /// side uses in the challenge's place.
     pub fn lift<T: Lifted>(&self) -> Challenge<Element<'dr, D>, T> {
-        let pair = if T::INDEX == BETA_INDEX {
+        let lift = if T::INDEX == BETA_INDEX {
             &self.beta
         } else {
-            &self.pairs[T::INDEX]
+            &self.lifts[T::INDEX]
         };
-        Challenge::new(pair.lift.clone())
+        Challenge::new(lift.clone())
     }
-}
-
-/// One lift and its trailing zero.
-#[derive(Gadget, Write)]
-pub struct Pair<'dr, D: Driver<'dr>> {
-    #[ragu(gadget)]
-    pub lift: Element<'dr, D>,
-    #[ragu(gadget)]
-    pub zero: Element<'dr, D>,
 }
 
 #[derive(Default)]
@@ -256,9 +248,11 @@ impl<C: Affine, R: Rank, P: Profile> ragu_circuits::staging::Stage<C::Base, R> f
     type OutputKind = Kind![C::Base; Output<'_, _>];
 
     fn values() -> usize {
-        // One lift and one zero per challenge, then the base-case sign and
-        // beta with theirs: every value at an a-wire.
-        (NUM + 2) * 2
+        NUM + 2
+    }
+
+    fn gates() -> Option<usize> {
+        Some(count_gates::<C::Base, R, Self>())
     }
 
     fn witness<'dr, 'source: 'dr, D: Driver<'dr, F = C::Base>>(
@@ -269,18 +263,14 @@ impl<C: Affine, R: Rank, P: Profile> ragu_circuits::staging::Stage<C::Base, R> f
     where
         Self: 'dr,
     {
-        let allocator = &mut ();
-        let mut pair = |dr: &mut D, value: DriverValue<D, C::Base>| {
-            Ok::<_, ragu_core::Error>(Pair {
-                lift: Element::alloc(dr, allocator, value)?,
-                zero: Element::alloc(dr, allocator, witness.as_ref().map(|_| C::Base::ZERO))?,
-            })
-        };
-        let pairs = FixedVec::try_from_fn(|i| pair(dr, witness.as_ref().map(|w| w.lifts[i])))?;
-        let base_case = pair(dr, witness.as_ref().map(|w| w.base_case_sign))?;
-        let beta = pair(dr, witness.as_ref().map(|w| w.beta))?;
+        // The `()` allocator emits a gate per value, at its a wire.
+        let lifts = FixedVec::try_from_fn(|i| {
+            Element::alloc(dr, &mut (), witness.as_ref().map(|w| w.lifts[i]))
+        })?;
+        let base_case = Element::alloc(dr, &mut (), witness.as_ref().map(|w| w.base_case_sign))?;
+        let beta = Element::alloc(dr, &mut (), witness.as_ref().map(|w| w.beta))?;
         Ok(Output {
-            pairs,
+            lifts,
             base_case,
             beta,
         })
@@ -323,11 +313,11 @@ mod tests {
 
         let indices = stage_wire_indices::<F, R, Stage<EqAffine, R, Standard>>(|out| {
             let mut wires = Vec::new();
-            for pair in out.pairs.iter() {
-                wires.extend(wires_of(&pair.lift)?);
+            for lift in out.lifts.iter() {
+                wires.extend(wires_of(lift)?);
             }
-            wires.extend(wires_of(&out.base_case.lift)?);
-            wires.extend(wires_of(&out.beta.lift)?);
+            wires.extend(wires_of(&out.base_case)?);
+            wires.extend(wires_of(&out.beta)?);
             Ok(wires)
         })?;
         for (i, lift) in lifts.iter().enumerate() {

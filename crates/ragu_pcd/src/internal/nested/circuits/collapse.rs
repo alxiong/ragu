@@ -370,12 +370,10 @@ impl<C: Affine, R: Rank, P: Profile> MultiStageCircuit<C::Base, R> for Circuit<C
             &stages.outer_error.collapsed,
         )?;
         let witnessed_c = unified.c.receive(dr, allocator)?;
-        let is_base_case =
-            stages
-                .challenges
-                .base_case
-                .lift
-                .is_equal(dr, allocator, &Element::one())?;
+        let is_base_case = stages
+            .challenges
+            .base_case
+            .is_equal(dr, allocator, &Element::one())?;
         is_base_case
             .not(dr)
             .conditional_enforce_equal(dr, allocator, &witnessed_c, &computed_c)?;
