@@ -103,7 +103,7 @@ fn capture_check<'w, F: Field, Cir: Circuit<F>>(
     point: &str,
     spec: &CircuitSpec,
     circuit: &Cir,
-    stage_values: &[F],
+    stage_values: &[[F; 4]],
     make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
 ) -> Result<Check> {
     let name = spec.name.as_str();
@@ -125,7 +125,11 @@ fn capture_check<'w, F: Field, Cir: Circuit<F>>(
             .outputs
             .iter()
             .filter_map(|output| match (name, *output) {
-                ("bind_beta", OutputRef::Stage(i)) => Some(cap.stage_wires[i]),
+                // A stage output names the a or d wire of a reserved gate;
+                // the capture lists four wires per gate.
+                ("bind_beta", OutputRef::Stage(i)) => {
+                    Some(cap.stage_wires[4 * (i / 2) + 3 * (i % 2)])
+                }
                 ("bind_endoscalar", OutputRef::Instance(i)) => Some(cap.instance[i]),
                 ("nested_collapse", OutputRef::Instance(i)) if i >= 5 => Some(cap.instance[i]),
                 _ => None,
@@ -322,7 +326,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for CaptureChecker {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[C::CircuitField],
+        stage_values: &[[C::CircuitField; 4]],
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         self.checks.push(capture_check(
@@ -339,7 +343,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for CaptureChecker {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[C::ScalarField],
+        stage_values: &[[C::ScalarField; 4]],
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         self.checks.push(capture_check(
@@ -658,7 +662,7 @@ impl GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[F],
+        stage_values: &[[F; 4]],
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         let (cap, resolution) =
@@ -706,7 +710,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[C::CircuitField],
+        stage_values: &[[C::CircuitField; 4]],
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == self.native {
@@ -719,7 +723,7 @@ impl<C: Cycle> InternalCircuitVisitor<C> for GeneratedChecker<'_> {
         &mut self,
         spec: &CircuitSpec,
         circuit: &Cir,
-        stage_values: &[C::ScalarField],
+        stage_values: &[[C::ScalarField; 4]],
         make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
     ) -> Result<()> {
         if spec.name == self.nested {

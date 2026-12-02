@@ -547,7 +547,7 @@ pub(crate) fn mutate_native_stage_commitment<P: Affine>(index: usize, point: P) 
 #[cfg(feature = "unstable-fuzzing")]
 mod capture {
     use ragu_circuits::Circuit;
-    use ragu_testing::patcher::{capture_with_stage_values, constraints_hold, playback};
+    use ragu_testing::patcher::{capture_with_stage_rows, constraints_hold, playback};
 
     use super::*;
     use crate::fuzzing::patcher::{
@@ -560,11 +560,11 @@ mod capture {
             &mut self,
             spec: &CircuitSpec,
             circuit: &Cir,
-            stage_values: &[Cy::CircuitField],
+            stage_values: &[[Cy::CircuitField; 4]],
             make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
         ) -> Result<()> {
             if spec.name == "compute_v" {
-                let capture = capture_with_stage_values(circuit, make_witness()?, stage_values)?;
+                let capture = capture_with_stage_rows(circuit, make_witness()?, stage_values)?;
                 assert!(constraints_hold(
                     &capture.recorder.events,
                     &capture.recorder.values
@@ -578,11 +578,11 @@ mod capture {
             &mut self,
             spec: &CircuitSpec,
             circuit: &Cir,
-            stage_values: &[Cy::ScalarField],
+            stage_values: &[[Cy::ScalarField; 4]],
             make_witness: impl Fn() -> Result<Cir::Witness<'w>>,
         ) -> Result<()> {
             if spec.name == "nested_compute_v" {
-                let capture = capture_with_stage_values(circuit, make_witness()?, stage_values)?;
+                let capture = capture_with_stage_rows(circuit, make_witness()?, stage_values)?;
                 assert!(constraints_hold(
                     &capture.recorder.events,
                     &capture.recorder.values
